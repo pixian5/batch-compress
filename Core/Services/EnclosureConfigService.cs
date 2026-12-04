@@ -77,7 +77,7 @@ public sealed class EnclosureConfigService
         }
         catch (Exception ex)
         {
-            Console.WriteLine($"Warning: Failed to load enclosure config '{GetConfigFilePath()}': {ex.Message}");
+            Console.Error.WriteLine($"Warning: Failed to load enclosure config '{GetConfigFilePath()}': {ex.Message}");
             return GetDefaultEnclosuresText();
         }
     }
@@ -102,7 +102,7 @@ public sealed class EnclosureConfigService
         }
         catch (Exception ex)
         {
-            Console.WriteLine($"Warning: Failed to save enclosure config '{GetConfigFilePath()}': {ex.Message}");
+            Console.Error.WriteLine($"Warning: Failed to save enclosure config '{GetConfigFilePath()}': {ex.Message}");
             return false;
         }
     }

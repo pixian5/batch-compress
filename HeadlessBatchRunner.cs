@@ -45,9 +45,13 @@ public class HeadlessBatchRunner
         _logger = logger;
         // GPT-5, 2026-08-06：无界面模式与 GUI 共用同一格式路由，避免两种入口能力不一致。
         _archiveEngine = new ArchiveEngineRouter();
-        // GPT-5, 2026-09-30：把 CLI 的日志器同时注入批处理服务，使后处理失败原因等诊断进入日志文件，而不是无处可查。
-        _batchOperationService = new BatchOperationService(_archiveEngine, new HeadlessSystemIntegration(_logger), _logger);
         _structuredOutput = options.OutputFormat == "json" ? new NdjsonOutputWriter(Console.Out) : null;
+        // GPT-5, 2026-09-30：把 CLI 的日志器同时注入批处理服务，使后处理失败原因等诊断进入日志文件，而不是无处可查。
+        // 统一通过 WriteLine 路由无界面通知输出，防止 --output-format json 与 --quiet 下污染 stdout。
+        _batchOperationService = new BatchOperationService(
+            _archiveEngine,
+            new HeadlessSystemIntegration(_logger, WriteLine),
+            _logger);
         // WorkBuddy, 2026-11-16：审查修复——改存语言无关标记，不再在此处硬编码中文，
         // 也不再受「语言之后才设置」的时序影响。
         _reportCollector.SetOperation(options.Compress);
@@ -89,7 +93,7 @@ public class HeadlessBatchRunner
             try
             {
                 var zip = await exporter.ExportAsync(_options.ExportDiagnosticsPath).ConfigureAwait(false);
-                Console.WriteLine(string.Format(L.CliRunnerDiagnosticsExported, zip));
+                WriteLine(string.Format(L.CliRunnerDiagnosticsExported, zip));
                 return 0;
             }
             catch (Exception ex)
@@ -754,12 +758,14 @@ public class HeadlessBatchRunner
 internal class HeadlessSystemIntegration : ISystemIntegration
 {
     private readonly FileLoggerService _logger;
+    private readonly Action<string> _writeMessage;
     // WorkBuddy, 2026-11-16：0.8.12——命令行关机改为真正调用系统命令，与界面共用同一服务。
     private readonly SystemPowerService _powerService = new();
 
-    public HeadlessSystemIntegration(FileLoggerService logger)
+    public HeadlessSystemIntegration(FileLoggerService logger, Action<string>? writeMessage = null)
     {
         _logger = logger;
+        _writeMessage = writeMessage ?? Console.WriteLine;
     }
 
     public Task OpenFolderAsync(string path)
@@ -782,7 +788,7 @@ internal class HeadlessSystemIntegration : ISystemIntegration
     public void ShowNotification(string title, string message)
     {
         _logger.LogOperation("NOTIFICATION", $"{title}: {message}");
-        Console.WriteLine($"[{title}] {message}");
+        _writeMessage($"[{title}] {message}");
     }
 
     public async Task ShutdownAsync()

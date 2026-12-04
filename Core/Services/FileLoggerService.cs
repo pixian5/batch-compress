@@ -81,8 +81,8 @@ public class FileLoggerService : ILogger, IDisposable
             }
             catch (Exception ex)
             {
-                Console.WriteLine($"Warning: Failed to create log directory '{directory}': {ex.Message}");
-                Console.WriteLine("Logs will not be saved to file.");
+                Console.Error.WriteLine($"Warning: Failed to create log directory '{directory}': {ex.Message}");
+                Console.Error.WriteLine("Logs will not be saved to file.");
             }
         }
     }
@@ -100,8 +100,8 @@ public class FileLoggerService : ILogger, IDisposable
         }
         catch (Exception ex)
         {
-            Console.WriteLine($"Warning: Failed to create log file '{_logFilePath}': {ex.Message}");
-            Console.WriteLine("Logs will not be saved to file.");
+            Console.Error.WriteLine($"Warning: Failed to create log file '{_logFilePath}': {ex.Message}");
+            Console.Error.WriteLine("Logs will not be saved to file.");
             _writer = null;
         }
     }
@@ -122,7 +122,7 @@ public class FileLoggerService : ILogger, IDisposable
         }
         catch (Exception ex)
         {
-            Console.WriteLine($"Warning: Failed to restrict log file permissions '{path}': {ex.Message}");
+            Console.Error.WriteLine($"Warning: Failed to restrict log file permissions '{path}': {ex.Message}");
         }
     }
 
@@ -149,7 +149,7 @@ public class FileLoggerService : ILogger, IDisposable
         }
         catch (Exception ex)
         {
-            Console.WriteLine($"Warning: Failed to rotate log file '{_logFilePath}': {ex.Message}");
+            Console.Error.WriteLine($"Warning: Failed to rotate log file '{_logFilePath}': {ex.Message}");
             if (_writer == null)
             {
                 InitializeWriter();
@@ -195,7 +195,7 @@ public class FileLoggerService : ILogger, IDisposable
                     }
                     catch (Exception moveEx)
                     {
-                        Console.WriteLine($"Warning: Failed to move plain log fallback '{plainPath}': {moveEx.Message}");
+                        Console.Error.WriteLine($"Warning: Failed to move plain log fallback '{plainPath}': {moveEx.Message}");
                     }
                 }
             }
@@ -223,7 +223,7 @@ public class FileLoggerService : ILogger, IDisposable
         }
         catch (Exception ex)
         {
-            Console.WriteLine($"Warning: Failed to compress log file '{sourcePath}' to '{targetPath}': {ex.Message}");
+            Console.Error.WriteLine($"Warning: Failed to compress log file '{sourcePath}' to '{targetPath}': {ex.Message}");
             try
             {
                 if (File.Exists(tempPath))
@@ -266,7 +266,7 @@ public class FileLoggerService : ILogger, IDisposable
         }
         catch (Exception ex)
         {
-            Console.WriteLine($"Warning: Failed to prune expired logs: {ex.Message}");
+            Console.Error.WriteLine($"Warning: Failed to prune expired logs: {ex.Message}");
         }
     }
 

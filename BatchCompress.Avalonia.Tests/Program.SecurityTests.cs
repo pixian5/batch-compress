@@ -42,9 +42,14 @@ internal static partial class Program
 
         using var writer = new StringWriter();
         var ndjson = new NdjsonOutputWriter(writer);
+        ndjson.Report(new OperationProgressInfo { CurrentFile = "a.7z", Message = $"Starting \"-p{secret}\"" });
+        ndjson.Report(new OperationProgressInfo { CurrentFile = "a.7z", SubProgressPercent = 40, Message = $"\"--password={secret}\"" });
         ndjson.Report(new OperationProgressInfo { SuccessCount = 1, CurrentFile = "a.7z", Message = message });
         var output = writer.ToString();
         Assert(!output.Contains(secret, StringComparison.Ordinal), "NDJSON 仍带出引号整体密码");
+        Assert(output.Contains("\"phase\":\"start\"", StringComparison.Ordinal), "NDJSON 缺少 start 阶段事件");
+        Assert(output.Contains("\"phase\":\"progress\"", StringComparison.Ordinal), "NDJSON 缺少 progress 阶段事件");
+        Assert(output.Contains("--password=***", StringComparison.Ordinal), "NDJSON progress 分支未脱敏密码");
         Assert(output.Contains("-p***", StringComparison.Ordinal), "NDJSON 未替换引号整体密码");
         return Task.CompletedTask;
     }

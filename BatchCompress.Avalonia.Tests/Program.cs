@@ -175,7 +175,9 @@ internal static partial class Program
             // Gemini 4 Hydrogen, 2026-11-27：0.8.36——核心分层隔离、通配符编译治理与代码规模守护。
             ("核心UI隔离与工程结构守护", TestCoreIsolationAndProjectHygiene),
             // Gemini 4 Hydrogen, 2026-11-27：0.8.37——CLI 解压试运行分卷预检一致性。
-            ("CLI解压试运行分卷预检", TestExtractDryRunPreflightValidation)
+            ("CLI解压试运行分卷预检", TestExtractDryRunPreflightValidation),
+            // 批次 48（0.8.38）——NDJSON start 阶段脱敏与 JSON/Quiet 模式 stdout 零污染。
+            ("JSON与静默模式stdout零污染", TestStdoutZeroPollutionInJsonAndQuietModes)
         };
 
         // GLM-5.3, 2026-11-03：跑完全部测试后统一输出失败汇总，CI 中一次可见所有失败项；

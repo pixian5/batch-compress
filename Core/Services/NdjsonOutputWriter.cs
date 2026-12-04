@@ -115,7 +115,7 @@ public sealed class NdjsonOutputWriter
                     type = "progress",
                     phase,
                     source = info.CurrentFile,
-                    message = info.Message
+                    message = safeMessage
                 });
             }
         }

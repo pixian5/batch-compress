@@ -122,4 +122,96 @@ internal static partial class Program
             }
         }
     }
+
+    // 批次 48（v0.8.38）——验证 Core 警告、诊断导出与无界面通知在 JSON/Quiet 模式下绝不污染 stdout。
+    private static async Task TestStdoutZeroPollutionInJsonAndQuietModes()
+    {
+        var work = Path.Combine(Path.GetTempPath(), $"bc-stdout-zero-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(work);
+
+        var origOut = Console.Out;
+        var origErr = Console.Error;
+
+        try
+        {
+            var outWriter = new StringWriter();
+            var errWriter = new StringWriter();
+            Console.SetOut(outWriter);
+            Console.SetError(errWriter);
+
+            // 1. FileLoggerService gzip 失败告警必须走 stderr，不得写 stdout。
+            var gzOk = FileLoggerService.TryCompressFileToGzip(
+                Path.Combine(work, "does-not-exist.log"),
+                Path.Combine(work, "target.gz"));
+            Assert(!gzOk, "缺失源文件时 TryCompressFileToGzip 应返回 false");
+            AssertEqual(string.Empty, outWriter.ToString());
+            Assert(errWriter.ToString().Contains("Warning:", StringComparison.Ordinal),
+                "FileLoggerService 异常告警应写到 stderr");
+
+            // 2. EnclosureConfigService 保存受阻时告警必须走 stderr，不得写 stdout。
+            outWriter.GetStringBuilder().Clear();
+            errWriter.GetStringBuilder().Clear();
+            var blockerFile = Path.Combine(work, "enclosure-blocker");
+            File.WriteAllText(blockerFile, "blocker");
+            var enclosure = new EnclosureConfigService(Path.Combine(blockerFile, "enclosures.txt"));
+            var saved = enclosure.SaveEnclosuresText("test");
+            Assert(!saved, "父路径被文件占用时 SaveEnclosuresText 应返回 false");
+            AssertEqual(string.Empty, outWriter.ToString());
+            Assert(errWriter.ToString().Contains("Warning:", StringComparison.Ordinal),
+                "EnclosureConfigService 保存失败告警应写到 stderr");
+
+            // 3. --export-diagnostics 在 json 模式下提示走 stderr，stdout 为空。
+            outWriter.GetStringBuilder().Clear();
+            errWriter.GetStringBuilder().Clear();
+            var logPath = Path.Combine(work, "runner.log");
+            var diagZipJson = Path.Combine(work, "diag-json.zip");
+            var diagZipQuiet = Path.Combine(work, "diag-quiet.zip");
+            using (var logger = new FileLoggerService(logPath))
+            {
+                var jsonRunner = new HeadlessBatchRunner(
+                    new CommandLineOptions
+                    {
+                        ExportDiagnosticsPath = diagZipJson,
+                        OutputFormat = "json"
+                    },
+                    logger);
+                AssertEqual(0, await jsonRunner.RunAsync());
+                AssertEqual(string.Empty, outWriter.ToString());
+                Assert(errWriter.ToString().Contains(diagZipJson, StringComparison.Ordinal),
+                    "json 模式下诊断导出提示必须走 stderr");
+
+                // 4. --export-diagnostics 在 quiet 模式下保持 stdout 与 stderr 全静默。
+                outWriter.GetStringBuilder().Clear();
+                errWriter.GetStringBuilder().Clear();
+                var quietRunner = new HeadlessBatchRunner(
+                    new CommandLineOptions
+                    {
+                        ExportDiagnosticsPath = diagZipQuiet,
+                        Quiet = true
+                    },
+                    logger);
+                AssertEqual(0, await quietRunner.RunAsync());
+                AssertEqual(string.Empty, outWriter.ToString());
+                AssertEqual(string.Empty, errWriter.ToString());
+
+                // 5. HeadlessSystemIntegration 通过回调路由器发送通知时不触及 stdout。
+                outWriter.GetStringBuilder().Clear();
+                errWriter.GetStringBuilder().Clear();
+                var integration = new HeadlessSystemIntegration(logger, message => Console.Error.WriteLine(message));
+                integration.ShowNotification("Done", "1 ok");
+                AssertEqual(string.Empty, outWriter.ToString());
+                Assert(errWriter.ToString().Contains("[Done] 1 ok", StringComparison.Ordinal),
+                    "HeadlessSystemIntegration.ShowNotification 应通过传入路由写到 stderr");
+            }
+        }
+        finally
+        {
+            Console.SetOut(origOut);
+            Console.SetError(origErr);
+            if (Directory.Exists(work))
+            {
+                Directory.Delete(work, recursive: true);
+            }
+        }
+    }
 }

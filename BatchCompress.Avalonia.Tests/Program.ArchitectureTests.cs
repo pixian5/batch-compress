@@ -136,5 +136,13 @@ internal static partial class Program
         Assert(mainCsproj.Contains("<Compile Remove=\"BatchCompress.Avalonia\\**\\*.cs\" />", StringComparison.Ordinal) &&
                mainCsproj.Contains("<Compile Remove=\"BatchCompress.Avalonia.Tests\\**\\*.cs\" />", StringComparison.Ordinal),
             "主 csproj 必须隔离旧目录与测试工程源码");
+
+        // 6. Core/ 下服务严禁直接调用 Console.Write / Console.WriteLine，防止诊断告警污染 NDJSON stdout 流（应统一走 Console.Error）。
+        foreach (var coreFile in Directory.EnumerateFiles(Path.Combine(root, "Core"), "*.cs", SearchOption.AllDirectories))
+        {
+            var text = File.ReadAllText(coreFile);
+            Assert(!Regex.IsMatch(text, @"\bConsole\.Write(?:Line)?\s*\("),
+                $"{Path.GetRelativePath(root, coreFile)} 不得直接写入 Console.Out，告警须走 Console.Error");
+        }
     }
 }

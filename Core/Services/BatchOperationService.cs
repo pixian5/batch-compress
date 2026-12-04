@@ -98,7 +98,7 @@ public class BatchOperationService
         catch (Exception ex)
         {
             Log(LogLevel.Error, $"Error loading items from folder: {ex.Message}");
-            Console.WriteLine($"Error loading items from folder: {ex.Message}");
+            Console.Error.WriteLine($"Error loading items from folder: {ex.Message}");
         }
 
         return items;
