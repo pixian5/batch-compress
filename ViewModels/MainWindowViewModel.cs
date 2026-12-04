@@ -51,6 +51,9 @@ public partial class MainWindowViewModel : ViewModelBase
     private readonly PropertyChangedEventHandler _languageChangedHandler;
     // Gemini 4 Neon, 2026-11-26：批次 34——界面勾选“删除源”前的二次确认保护，防止误删源文件或原归档。
     private readonly DeleteSourceConfirmationGuard _deleteSourceConfirmationGuard = new();
+    // 批次 49（v0.8.39）：防抖刷新协调器与输出目录大小测算序号，防止快速改路径并发扫盘或旧结果覆盖。
+    private readonly RefreshDebounceCoordinator _refreshCoordinator = new();
+    private long _outputSizeRequestId;
 
     private readonly OperationTabState _compressionTabState = new();
     private readonly OperationTabState _decompressionTabState = new();
@@ -634,7 +637,7 @@ public partial class MainWindowViewModel : ViewModelBase
             return;
         }
 
-        UpdateOutputSize();
+        _ = UpdateOutputSizeSafeAsync();
 
         if (!string.IsNullOrEmpty(value))
         {

@@ -46,6 +46,16 @@ final class StatusBarDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func toggleMainApplication() {
+        if parentProcessId > 0 {
+            if let parent = NSRunningApplication(processIdentifier: parentProcessId), parent.isHidden {
+                parent.activate(options: [.activateAllWindows])
+                print("show")
+            } else {
+                print("toggle")
+            }
+            return
+        }
+
         for application in NSRunningApplication.runningApplications(withBundleIdentifier: bundleIdentifier) {
             if application.isHidden {
                 application.activate(options: [.activateAllWindows])
@@ -56,6 +66,11 @@ final class StatusBarDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func quitMainApplication() {
+        if parentProcessId > 0 {
+            print("quit")
+            return
+        }
+
         for application in NSRunningApplication.runningApplications(withBundleIdentifier: bundleIdentifier) {
             application.terminate()
         }
@@ -73,6 +88,8 @@ func menuArgument(at index: Int, fallback: String) -> String {
     let value = arguments[index]
     return value.isEmpty ? fallback : value
 }
+
+setbuf(stdout, nil)
 
 let delegate = StatusBarDelegate(
     parentProcessId: parentProcessId,

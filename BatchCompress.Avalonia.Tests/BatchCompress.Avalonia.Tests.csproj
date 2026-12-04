@@ -23,6 +23,7 @@
     <Compile Include="..\ViewModels\LogSearchFilter.cs" Link="ViewModels\LogSearchFilter.cs" />
     <Compile Include="..\ViewModels\FailedItemRetryList.cs" Link="ViewModels\FailedItemRetryList.cs" />
     <Compile Include="..\ViewModels\LogBuffer.cs" Link="ViewModels\LogBuffer.cs" />
+    <Compile Include="..\ViewModels\RefreshDebounceCoordinator.cs" Link="ViewModels\RefreshDebounceCoordinator.cs" />
     <EmbeddedResource Include="..\Localization\Resources\*.json">
       <Link>Localization\Resources\%(Filename)%(Extension)</Link>
     </EmbeddedResource>

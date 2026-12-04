@@ -40,6 +40,9 @@ public partial class MainWindowViewModel : IDisposable
         // Gemini 4 Neon, 2026-11-27：批次 40——关闭窗口前先持久化安全用户偏好。
         SaveUserPreferences();
 
+        // 批次 49：取消待执行防抖刷新，避免关窗后后台扫盘继续运行。
+        _refreshCoordinator.Dispose();
+
         // 退订静态语言服务，避免关闭后的实例继续收到属性变更。
         LocalizationService.Instance.PropertyChanged -= _languageChangedHandler;
 

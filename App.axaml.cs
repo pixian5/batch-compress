@@ -2,6 +2,7 @@ using System;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
+using System.Threading.Tasks;
 using Avalonia;
 using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Markup.Xaml;
@@ -68,23 +69,7 @@ public partial class App : Application
     private void OnDesktopExit(object? sender, ControlledApplicationLifetimeExitEventArgs e)
     {
         LocalizationService.Instance.PropertyChanged -= OnLocalizationServicePropertyChanged;
-
-        try
-        {
-            if (_statusBarHelper is { HasExited: false })
-            {
-                _statusBarHelper.Kill();
-            }
-        }
-        catch (Exception ex)
-        {
-            Debug.WriteLine($"退出清理状态栏帮助进程失败: {ex.Message}");
-        }
-        finally
-        {
-            _statusBarHelper?.Dispose();
-            _statusBarHelper = null;
-        }
+        StopMacStatusBarHelper();
     }
 
     /// <summary>
@@ -172,21 +157,35 @@ public partial class App : Application
     private void RestartMacStatusBarHelper(LanguageStrings strings)
     {
         // 帮助进程的菜单文案在启动时固定，无法在运行期改写，因此语言变化时必须重启它。
+        StopMacStatusBarHelper();
+        StartMacStatusBarHelper(strings);
+    }
+
+    private void StopMacStatusBarHelper()
+    {
+        var helper = _statusBarHelper;
+        _statusBarHelper = null;
+        if (helper is null)
+        {
+            return;
+        }
+
         try
         {
-            if (_statusBarHelper is { HasExited: false })
+            if (!helper.HasExited)
             {
-                _statusBarHelper.Kill();
-                _statusBarHelper.WaitForExit(1000);
+                helper.Kill();
+                helper.WaitForExit(1000);
             }
         }
         catch (Exception ex)
         {
             Debug.WriteLine($"结束旧的状态栏帮助进程失败: {ex.Message}");
         }
-
-        _statusBarHelper = null;
-        StartMacStatusBarHelper(strings);
+        finally
+        {
+            helper.Dispose();
+        }
     }
 
     private void StartMacStatusBarHelper(LanguageStrings strings)
@@ -204,7 +203,8 @@ public partial class App : Application
             {
                 FileName = helperPath,
                 UseShellExecute = false,
-                CreateNoWindow = true
+                CreateNoWindow = true,
+                RedirectStandardOutput = true
             };
             startInfo.ArgumentList.Add(Environment.ProcessId.ToString());
             // GPT-5, 2026-09-30：依次传入 tooltip、显示/隐藏、退出菜单文案；
@@ -212,12 +212,49 @@ public partial class App : Application
             startInfo.ArgumentList.Add(strings.TrayTooltip);
             startInfo.ArgumentList.Add(strings.TrayShowHide);
             startInfo.ArgumentList.Add(strings.TrayExit);
-            _statusBarHelper = Process.Start(startInfo);
+            var helper = Process.Start(startInfo);
+            _statusBarHelper = helper;
+            if (helper is not null)
+            {
+                StartMacStatusBarCommandListener(helper);
+            }
         }
         catch (Exception ex)
         {
             Debug.WriteLine($"启动 macOS 原生托盘帮助进程失败: {ex.Message}");
         }
+    }
+
+    private void StartMacStatusBarCommandListener(Process helper)
+    {
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                while (await helper.StandardOutput.ReadLineAsync().ConfigureAwait(false) is { } command)
+                {
+                    switch (command.Trim())
+                    {
+                        case "toggle":
+                            Dispatcher.UIThread.Post(ToggleMainWindow);
+                            break;
+                        case "show":
+                            Dispatcher.UIThread.Post(ShowMainWindow);
+                            break;
+                        case "quit":
+                            Dispatcher.UIThread.Post(() => TrayExit_Clicked(null, EventArgs.Empty));
+                            break;
+                    }
+                }
+            }
+            catch (Exception ex) when (ex is ObjectDisposedException or InvalidOperationException or IOException)
+            {
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"监听状态栏帮助进程命令失败: {ex.Message}");
+            }
+        });
     }
 
     private void TrayIcon_Clicked(object? sender, EventArgs e) => ToggleMainWindow();
@@ -257,6 +294,16 @@ public partial class App : Application
         if (_mainWindow.IsVisible)
         {
             HideMainWindow();
+            return;
+        }
+
+        ShowMainWindow();
+    }
+
+    private void ShowMainWindow()
+    {
+        if (_mainWindow is null)
+        {
             return;
         }
 

@@ -48,7 +48,8 @@ internal static partial class Program
                 Path.Combine(root, "ViewModels", "DeleteSourceConfirmationGuard.cs"),
                 Path.Combine(root, "ViewModels", "LogSearchFilter.cs"),
                 Path.Combine(root, "ViewModels", "FailedItemRetryList.cs"),
-                Path.Combine(root, "ViewModels", "LogBuffer.cs")
+                Path.Combine(root, "ViewModels", "LogBuffer.cs"),
+                Path.Combine(root, "ViewModels", "RefreshDebounceCoordinator.cs")
             ]);
 
         foreach (var file in pureFiles)

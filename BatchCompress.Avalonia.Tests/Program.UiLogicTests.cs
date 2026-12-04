@@ -534,4 +534,65 @@ internal static partial class Program
 
         return Task.CompletedTask;
     }
+
+    // 批次 49（0.8.39）——刷新防抖协调器行为与 macOS 状态栏管道联动/句柄清理守护。
+    private static Task TestRefreshDebounceAndStatusBarWiring()
+    {
+        var coordinator = new RefreshDebounceCoordinator();
+        var (gen1, token1) = coordinator.BeginNext();
+        AssertEqual(1L, gen1);
+        Assert(!token1.IsCancellationRequested, "首个防抖令牌初始不得取消");
+        Assert(coordinator.IsCurrent(gen1), "第 1 代请求应处于活跃状态");
+
+        var (gen2, token2) = coordinator.BeginNext();
+        AssertEqual(2L, gen2);
+        Assert(token1.IsCancellationRequested, "触发下一轮刷新时必须取消前一轮令牌");
+        Assert(!token2.IsCancellationRequested, "第 2 代令牌应处于有效状态");
+        Assert(!coordinator.IsCurrent(gen1), "第 1 代请求必须已过期");
+        Assert(coordinator.IsCurrent(gen2), "第 2 代请求应为当前代次");
+
+        coordinator.Dispose();
+        Assert(token2.IsCancellationRequested, "Dispose 时必须取消当前在途令牌");
+        Assert(!coordinator.IsCurrent(gen2), "Dispose 后任何代次均失效");
+
+        var (_, afterDisposeToken) = coordinator.BeginNext();
+        Assert(afterDisposeToken.IsCancellationRequested, "Dispose 后再申请令牌必须直接返回已取消状态");
+        coordinator.Dispose(); // 重复 Dispose 幂等，不得抛异常。
+
+        var root = FindRepositoryRoot();
+        var browsingCs = File.ReadAllText(Path.Combine(root, "ViewModels", "MainWindowViewModel.BrowsingAndFiles.cs"));
+        Assert(browsingCs.Contains("_refreshCoordinator.BeginNext()", StringComparison.Ordinal),
+            "MainWindowViewModel.BrowsingAndFiles.cs 必须通过 RefreshDebounceCoordinator 调度刷新");
+        Assert(browsingCs.Contains("UpdateOutputSizeAsync", StringComparison.Ordinal) &&
+               browsingCs.Contains("Task.Run(", StringComparison.Ordinal) &&
+               browsingCs.Contains("CalculateTotalSizeGB", StringComparison.Ordinal),
+            "UpdateOutputSizeAsync 必须放入后台线程计算");
+        Assert(browsingCs.Contains("OutputSizeText = \"0.0GB\"", StringComparison.Ordinal),
+            "输出目录为空或不存在时必须重置 OutputSizeText");
+
+        var lifecycleCs = File.ReadAllText(Path.Combine(root, "ViewModels", "MainWindowViewModel.Lifecycle.cs"));
+        Assert(lifecycleCs.Contains("_refreshCoordinator.Dispose()", StringComparison.Ordinal),
+            "MainWindowViewModel.Dispose 必须释放 _refreshCoordinator");
+
+        var appCs = File.ReadAllText(Path.Combine(root, "App.axaml.cs"));
+        Assert(appCs.Contains("StopMacStatusBarHelper()", StringComparison.Ordinal) &&
+               appCs.Contains("helper.Dispose()", StringComparison.Ordinal),
+            "App.axaml.cs 结束或重启状态栏帮助进程时必须Dispose句柄");
+        Assert(appCs.Contains("RedirectStandardOutput = true", StringComparison.Ordinal) &&
+               appCs.Contains("StartMacStatusBarCommandListener", StringComparison.Ordinal) &&
+               appCs.Contains("\"toggle\"", StringComparison.Ordinal) &&
+               appCs.Contains("\"show\"", StringComparison.Ordinal) &&
+               appCs.Contains("\"quit\"", StringComparison.Ordinal) &&
+               appCs.Contains("TrayExit_Clicked(null, EventArgs.Empty)", StringComparison.Ordinal),
+            "App.axaml.cs 必须通过标准输出管道监听 macOS 状态栏命令并路由退出到 TrayExit_Clicked");
+
+        var swift = File.ReadAllText(Path.Combine(root, "macos", "StatusBarHelper.swift"));
+        Assert(swift.Contains("setbuf(stdout, nil)", StringComparison.Ordinal) &&
+               swift.Contains("print(\"toggle\")", StringComparison.Ordinal) &&
+               swift.Contains("print(\"show\")", StringComparison.Ordinal) &&
+               swift.Contains("print(\"quit\")", StringComparison.Ordinal),
+            "macos/StatusBarHelper.swift 必须禁用 stdout 缓冲并通过 toggle/show/quit 命令通知主进程");
+
+        return Task.CompletedTask;
+    }
 }

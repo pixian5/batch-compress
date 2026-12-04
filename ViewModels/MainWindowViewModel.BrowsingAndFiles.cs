@@ -1,7 +1,9 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using Avalonia.Threading;
 using BatchCompress.Avalonia.Core.Models;
@@ -63,28 +65,48 @@ public partial class MainWindowViewModel
     [RelayCommand]
     private async Task RefreshFileListAsync()
     {
+        var (generation, token) = _refreshCoordinator.BeginNext();
+        try
+        {
+            await RefreshFileListCoreAsync(generation, token);
+        }
+        catch (OperationCanceledException)
+        {
+        }
+    }
+
+    private async Task RefreshFileListCoreAsync(long generation, CancellationToken cancellationToken)
+    {
+        if (cancellationToken.IsCancellationRequested || !_refreshCoordinator.IsCurrent(generation))
+        {
+            return;
+        }
+
         var operationTab = CurrentOperationTab;
         var sourceMode = SourceMode;
 
         if (sourceMode == 0)
         {
             // 从 TXT 清单加载。
-            await LoadFromTextFileAsync(operationTab);
+            await LoadFromTextFileAsync(operationTab, generation, cancellationToken);
         }
         else
         {
             // 从目录扫描加载。
-            await LoadFromFolderAsync(operationTab);
+            await LoadFromFolderAsync(operationTab, generation, cancellationToken);
         }
 
         // 刷新输出目录的已有大小统计。
-        if (IsCurrentOperationTab(operationTab) && SourceMode == sourceMode)
+        if (!cancellationToken.IsCancellationRequested &&
+            _refreshCoordinator.IsCurrent(generation) &&
+            IsCurrentOperationTab(operationTab) &&
+            SourceMode == sourceMode)
         {
-            UpdateOutputSize();
+            await UpdateOutputSizeAsync(cancellationToken);
         }
     }
 
-    private async Task LoadFromTextFileAsync(int operationTab)
+    private async Task LoadFromTextFileAsync(int operationTab, long generation, CancellationToken cancellationToken)
     {
         var textPath = SourcePath;
         var saveFilePath = SaveFilePath;
@@ -103,9 +125,12 @@ public partial class MainWindowViewModel
 
             return _batchOperationService.LoadFilesFromTextFileWithDiagnostics(
                 textPath, saveFilePath, extension);
-        });
+        }, cancellationToken);
 
-        if (!IsCurrentOperationTab(operationTab) || SourceMode != 0)
+        if (cancellationToken.IsCancellationRequested ||
+            !_refreshCoordinator.IsCurrent(generation) ||
+            !IsCurrentOperationTab(operationTab) ||
+            SourceMode != 0)
         {
             return;
         }
@@ -177,7 +202,7 @@ public partial class MainWindowViewModel
         }
     }
 
-    private async Task LoadFromFolderAsync(int operationTab)
+    private async Task LoadFromFolderAsync(int operationTab, long generation, CancellationToken cancellationToken)
     {
         var saveFilePath = SaveFilePath;
         var outputPath = OutputPath;
@@ -195,21 +220,55 @@ public partial class MainWindowViewModel
                     saveFilePath, skipAlreadyProcessed, outputPath)
                 : _batchOperationService.LoadArchivesFromFolder(
                     saveFilePath, extension, skipAlreadyProcessed);
-        });
+        }, cancellationToken);
 
-        if (IsCurrentOperationTab(operationTab) && SourceMode == 1)
+        if (!cancellationToken.IsCancellationRequested &&
+            _refreshCoordinator.IsCurrent(generation) &&
+            IsCurrentOperationTab(operationTab) &&
+            SourceMode == 1)
         {
             SourceFileList = string.Join(Environment.NewLine, files);
         }
     }
 
-    private void UpdateOutputSize()
+    private async Task UpdateOutputSizeSafeAsync()
     {
-        if (!string.IsNullOrEmpty(OutputPath) && Directory.Exists(OutputPath))
+        try
         {
-            var size = _batchOperationService.CalculateTotalSizeGB(OutputPath, Extension);
-            OutputSizeText = $"{size:F1}GB";
+            await UpdateOutputSizeAsync();
         }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"更新输出目录大小失败: {ex.Message}");
+        }
+    }
+
+    private async Task UpdateOutputSizeAsync(CancellationToken cancellationToken = default)
+    {
+        var requestId = Interlocked.Increment(ref _outputSizeRequestId);
+        var targetPath = OutputPath;
+        var targetExtension = Extension;
+        if (string.IsNullOrWhiteSpace(targetPath) || !Directory.Exists(targetPath))
+        {
+            OutputSizeText = "0.0GB";
+            return;
+        }
+
+        var size = await Task.Run(
+            () => _batchOperationService.CalculateTotalSizeGB(targetPath, targetExtension),
+            cancellationToken);
+        if (cancellationToken.IsCancellationRequested ||
+            requestId != Volatile.Read(ref _outputSizeRequestId) ||
+            !string.Equals(OutputPath, targetPath, StringComparison.Ordinal) ||
+            !string.Equals(Extension, targetExtension, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        OutputSizeText = $"{size:F1}GB";
     }
 
     [RelayCommand]
@@ -234,11 +293,13 @@ public partial class MainWindowViewModel
         }
     }
 
-    private async Task UpdateTotalSizeAsync()
+    private async Task UpdateTotalSizeAsync(long generation, CancellationToken cancellationToken)
     {
         var targetPath = SaveFilePath;
-        var calculation = await Task.Run(() => DirectorySizeCalculator.Calculate(targetPath));
-        if (!string.Equals(SaveFilePath, targetPath, StringComparison.Ordinal))
+        var calculation = await Task.Run(() => DirectorySizeCalculator.Calculate(targetPath), cancellationToken);
+        if (cancellationToken.IsCancellationRequested ||
+            !_refreshCoordinator.IsCurrent(generation) ||
+            !string.Equals(SaveFilePath, targetPath, StringComparison.Ordinal))
         {
             return;
         }
@@ -252,17 +313,33 @@ public partial class MainWindowViewModel
 
     private void QueueRefresh(bool includeTotalSize, bool delay = false)
     {
+        var (generation, token) = _refreshCoordinator.BeginNext();
         Dispatcher.UIThread.Post(async () =>
         {
-            if (delay)
+            try
             {
-                await Task.Delay(500);
-            }
+                if (delay)
+                {
+                    await Task.Delay(500, token);
+                }
 
-            await RefreshFileListAsync();
-            if (includeTotalSize)
+                if (token.IsCancellationRequested || !_refreshCoordinator.IsCurrent(generation))
+                {
+                    return;
+                }
+
+                await RefreshFileListCoreAsync(generation, token);
+                if (includeTotalSize && !token.IsCancellationRequested && _refreshCoordinator.IsCurrent(generation))
+                {
+                    await UpdateTotalSizeAsync(generation, token);
+                }
+            }
+            catch (OperationCanceledException)
             {
-                await UpdateTotalSizeAsync();
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"队列刷新失败: {ex.Message}");
             }
         });
     }
