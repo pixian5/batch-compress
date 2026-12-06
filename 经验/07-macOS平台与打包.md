@@ -14,7 +14,8 @@
 
 实测 `TrayIcon` 不创建系统状态栏项目，因此随应用包分发一个 Swift 编译的原生帮助进程
 `BatchCompress.StatusBarHelper`，显示「压」字与显示/隐藏、退出菜单。
-主进程退出后它自动结束。
+**`0.8.39` 联动升级**：`StatusBarHelper.swift` 在 `stdout` 关闭缓冲（`setbuf(stdout, nil)`）并在点击菜单项时输出单行指令（`toggle` / `show` / `quit`），由 `App.axaml.cs` 的 `StartStatusBarCommandListener` 异步读取并在 UI 线程驱动窗口显隐切换与统一的 `window.Close()`（确保托盘退出同样触发执行中关窗确认，而非直接强退）；旧辅助进程统一经 `StopMacStatusBarHelper()` 关闭并调用 `Process.Dispose()`，`desktop.Exit` 确保退订静态语言事件与清理帮助进程。
+主进程退出后帮助进程也会基于 `kqueue` 监视父 PID 自动结束。
 
 ## 3. 帮助进程的文案在启动时固定，切换语言必须重启它
 
@@ -50,8 +51,8 @@ Avalonia 用 PNG，访达用 ICNS。先用 `sips` 把 ICO 转 PNG，生成各尺
 - `--check`：只检查 `dotnet` / `swiftc` / `VERSION` 是否就绪。
 - `BATCHCOMPRESS_RAR_DIR`：私有注入 RAR 时才设置，必须同时含 `rar` 与 `unrar`。
 
-三平台另有 `package-linux.sh` / `package-windows.sh` / `package-all.sh`；
-`.github/workflows/release.yml` 在推送 `v*` 标签时触发三平台发布。
+三平台另有 `package-linux.sh` / `package-windows.sh` / `package-all.sh`；其中 `package-linux.sh` 从 `0.8.40` 起支持 `--arch x64|arm64`（`x64` 携带完整 11 文件的 `tools/rarLinux` 与 `linux-x64/7zz`；`arm64` 仅携带随仓 `tools/7zip/linux-arm64/7zz`），`package-all.sh --check` 同时校验三平台与 `linux-arm64`；
+`.github/workflows/release.yml` 在推送 `v*` 标签时触发三平台发布（按项目定位保留为历史资产）。
 
 ---
 

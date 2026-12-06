@@ -19,15 +19,29 @@ public sealed record ArchiveProcessResult(
 // stdout/stderr 同时异步读取以防止管道阻塞，取消时终止整个子进程树。
 public sealed class ArchiveProcessRunner
 {
+    // Gemini-4-Neon, 2026-12-07：批次 50——单流默认最多保留 4 MiB 头尾字符（各约 2 MiB），
+    // 防止超大归档或异常刷屏输出撑爆托管堆；流式子进度与致命错误解析始终逐行无损处理。
+    public const int DefaultMaxCapturedChars = 4 * 1024 * 1024;
+    private const int StreamReadBufferChars = 4096;
+    private const int MaxStreamingLineChars = 65536;
+
     private readonly string _executablePath;
     private readonly string _toolName;
+    private readonly int _maxCapturedChars;
 
     public ArchiveProcessRunner(string executablePath, string toolName)
+        : this(executablePath, toolName, DefaultMaxCapturedChars)
+    {
+    }
+
+    internal ArchiveProcessRunner(string executablePath, string toolName, int maxCapturedChars)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(executablePath);
         ArgumentException.ThrowIfNullOrWhiteSpace(toolName);
+        ArgumentOutOfRangeException.ThrowIfLessThan(maxCapturedChars, 16);
         _executablePath = executablePath;
         _toolName = toolName;
+        _maxCapturedChars = maxCapturedChars;
     }
 
     public async Task<ArchiveProcessResult> RunAsync(
@@ -104,10 +118,12 @@ public sealed class ArchiveProcessRunner
 
         // 实测 7-Zip 的 "ERROR: CRC Failed" 写的是 stderr，必须同样逐行流式读取，
         // 否则等进程结束才拿到整段输出，就做不到「提前终止、减少无效磁盘读取」。
-        var standardOutputTask = ReadStreamWithCallbackAsync(process.StandardOutput, stdoutHandler);
-        var standardErrorTask = onFatalLine is null
-            ? process.StandardError.ReadToEndAsync()
-            : ReadStreamWithCallbackAsync(process.StandardError, line => CheckFatal(line));
+        // 两条流均通过有界头尾缓冲读取，避免仅靠 ReadToEndAsync 触发无界内存峰值。
+        var standardOutputTask = ReadStreamWithCallbackAsync(
+            process.StandardOutput, stdoutHandler, _maxCapturedChars);
+        Action<string>? stderrHandler = onFatalLine is null ? null : line => CheckFatal(line);
+        var standardErrorTask = ReadStreamWithCallbackAsync(
+            process.StandardError, stderrHandler, _maxCapturedChars);
 
         try
         {
@@ -155,21 +171,22 @@ public sealed class ArchiveProcessRunner
 
     private static async Task<string> ReadStreamWithCallbackAsync(
         StreamReader reader,
-        Action<string>? onOutputLine)
+        Action<string>? onOutputLine,
+        int maxCapturedChars)
     {
-        if (onOutputLine == null)
-        {
-            return await reader.ReadToEndAsync().ConfigureAwait(false);
-        }
-
-        var fullOutput = new StringBuilder();
-        var lineBuffer = new StringBuilder();
-        var buffer = new char[1024];
+        var capture = new BoundedTextCapture(maxCapturedChars);
+        var lineBuffer = onOutputLine is null ? null : new StringBuilder();
+        var buffer = new char[StreamReadBufferChars];
         int read;
 
         while ((read = await reader.ReadAsync(buffer, 0, buffer.Length).ConfigureAwait(false)) > 0)
         {
-            fullOutput.Append(buffer, 0, read);
+            capture.Append(buffer, 0, read);
+            if (lineBuffer is null || onOutputLine is null)
+            {
+                continue;
+            }
+
             for (var i = 0; i < read; i++)
             {
                 var ch = buffer[i];
@@ -189,14 +206,14 @@ public sealed class ArchiveProcessRunner
                         }
                     }
                 }
-                else
+                else if (lineBuffer.Length < MaxStreamingLineChars)
                 {
                     lineBuffer.Append(ch);
                 }
             }
         }
 
-        if (lineBuffer.Length > 0)
+        if (lineBuffer is not null && lineBuffer.Length > 0 && onOutputLine is not null)
         {
             var line = lineBuffer.ToString();
             try
@@ -209,7 +226,109 @@ public sealed class ArchiveProcessRunner
             }
         }
 
-        return fullOutput.ToString();
+        return capture.ToString();
+    }
+
+    // 头尾有界字符缓冲：未超限时逐字符无损还原，超限时保留头部上下文与尾部最新摘要并标明省略字符数。
+    internal sealed class BoundedTextCapture
+    {
+        private readonly int _headCapacity;
+        private readonly int _tailCapacity;
+        private readonly StringBuilder _head;
+        private char[]? _tail;
+        private int _tailStart;
+        private int _tailCount;
+
+        public BoundedTextCapture(int maxChars)
+        {
+            ArgumentOutOfRangeException.ThrowIfLessThan(maxChars, 16);
+            _headCapacity = maxChars / 2;
+            _tailCapacity = maxChars - _headCapacity;
+            _head = new StringBuilder(Math.Min(_headCapacity, 256));
+        }
+
+        public long OmittedChars { get; private set; }
+
+        public void Append(char[] buffer, int offset, int count)
+        {
+            var index = offset;
+            var remaining = count;
+            if (_head.Length < _headCapacity && remaining > 0)
+            {
+                var takeHead = Math.Min(_headCapacity - _head.Length, remaining);
+                _head.Append(buffer, index, takeHead);
+                index += takeHead;
+                remaining -= takeHead;
+            }
+
+            if (remaining <= 0)
+            {
+                return;
+            }
+
+            _tail ??= new char[_tailCapacity];
+
+            if (remaining >= _tailCapacity)
+            {
+                OmittedChars += (_tailCount + (long)remaining) - _tailCapacity;
+                Array.Copy(buffer, index + remaining - _tailCapacity, _tail, 0, _tailCapacity);
+                _tailStart = 0;
+                _tailCount = _tailCapacity;
+                return;
+            }
+
+            if (_tailCount < _tailCapacity)
+            {
+                var fit = Math.Min(_tailCapacity - _tailCount, remaining);
+                Array.Copy(buffer, index, _tail, _tailCount, fit);
+                _tailCount += fit;
+                index += fit;
+                remaining -= fit;
+            }
+
+            if (remaining <= 0)
+            {
+                return;
+            }
+
+            var firstChunk = Math.Min(remaining, _tailCapacity - _tailStart);
+            Array.Copy(buffer, index, _tail, _tailStart, firstChunk);
+            var secondChunk = remaining - firstChunk;
+            if (secondChunk > 0)
+            {
+                Array.Copy(buffer, index + firstChunk, _tail, 0, secondChunk);
+            }
+
+            _tailStart = (_tailStart + remaining) % _tailCapacity;
+            OmittedChars += remaining;
+        }
+
+        public override string ToString()
+        {
+            if (_tail is null || _tailCount == 0)
+            {
+                return _head.ToString();
+            }
+
+            var marker = OmittedChars > 0
+                ? $"\n... [output truncated: omitted {OmittedChars} chars] ...\n"
+                : string.Empty;
+            var result = new StringBuilder(_head.Length + marker.Length + _tailCount);
+            result.Append(_head);
+            result.Append(marker);
+
+            if (_tailCount < _tailCapacity || _tailStart == 0)
+            {
+                result.Append(_tail, 0, _tailCount);
+            }
+            else
+            {
+                result.Append(_tail, _tailStart, _tailCapacity - _tailStart);
+                result.Append(_tail, 0, _tailStart);
+            }
+
+            return result.ToString();
+        }
     }
 
     // 保留可直接复制核对的完整参数；调用方明确要求日志不脱敏，因此密码也原样保留。

@@ -34,6 +34,10 @@ run_linux() {
   bash "$repo_root/scripts/package-linux.sh" --dist
 }
 
+run_linux_arm64() {
+  bash "$repo_root/scripts/package-linux.sh" --arch arm64 --dist
+}
+
 case "$target" in
   --check)
     if [[ "$(uname -s)" == "Darwin" ]]; then
@@ -43,15 +47,17 @@ case "$target" in
     fi
     bash "$repo_root/scripts/package-windows.sh" --check
     bash "$repo_root/scripts/package-linux.sh" --check
+    bash "$repo_root/scripts/package-linux.sh" --arch arm64 --check
     echo "all packaging scripts check ok"
     exit 0
     ;;
-  macos)  run_macos ;;
-  windows) run_windows ;;
-  linux)  run_linux ;;
-  all)    run_macos; run_windows; run_linux ;;
+  macos)       run_macos ;;
+  windows)     run_windows ;;
+  linux)       run_linux ;;
+  linux-arm64) run_linux_arm64 ;;
+  all)         run_macos; run_windows; run_linux ;;
   *)
-    echo "usage: package-all.sh [macos|windows|linux|all|--check]" >&2
+    echo "usage: package-all.sh [macos|windows|linux|linux-arm64|all|--check]" >&2
     exit 2
     ;;
 esac

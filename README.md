@@ -4,11 +4,13 @@
 
 跨平台桌面批处理工具，使用 Avalonia UI 和 .NET 11 构建。应用通过 RAR/WinRAR 与官方 7-Zip 命令行程序执行压缩和解压，界面与业务逻辑均可运行于 Windows、macOS 和 Linux。
 
-当前版本：`0.8.39`（GUI 防抖异步统计与 macOS 状态栏联动修复）。版本号唯一来源为仓库根目录 `VERSION` 文件，csproj、程序集信息、CLI 版本查询、macOS Info.plist 与打包产物命名均读取它。
+当前版本：`0.8.40`（进程有界输出、Linux ARM64 打包与经验库基线刷新）。版本号唯一来源为仓库根目录 `VERSION` 文件，csproj、程序集信息、CLI 版本查询、macOS Info.plist 与打包产物命名均读取它。
 
 ## 当前开发进度
 
-最新进度见 [当前开发进度](docs/20261205-0051-当前开发进度-Gemini-4-Neon.md)，当前待办入口见 [下一步待实现](docs/20261205-0051-下一步待实现-Gemini-4-Neon.md)；**最新整体分析**见 [整体分析与下一步开发建议（0.8.37）](docs/20261205-0011-整体分析与下一步开发建议-Gemini-4-Neon.md)，本轮实现见 [v0.8.39 完成报告](docs/20261205-0051-v0.8.39GUI防抖异步统计与macOS状态栏联动修复完成报告-Gemini-4-Neon.md)，上一轮实现见 [v0.8.38 完成报告](docs/20261205-0039-v0.8.38NDJSON脱敏补漏与stdout零污染收口完成报告-Gemini-4-Neon.md)，密码日志决定见 [运行日志明文密码决定与警告行为](docs/20261121-0012-运行日志保留明文密码决定与警告行为说明-Claude-Opus-5.5.md)。
+最新进度见 [当前开发进度](docs/20261207-0134-当前开发进度-Gemini-4-Neon.md)，当前待办入口见 [下一步待实现](docs/20261207-0134-下一步待实现-Gemini-4-Neon.md)；**最新整体分析**见 [整体分析与下一步开发建议（0.8.37）](docs/20261205-0011-整体分析与下一步开发建议-Gemini-4-Neon.md)，本轮实现见 [v0.8.40 完成报告](docs/20261207-0134-v0.8.40进程有界输出LinuxARM64打包与经验库刷新完成报告-Gemini-4-Neon.md)，上一轮实现见 [v0.8.39 完成报告](docs/20261205-0051-v0.8.39GUI防抖异步统计与macOS状态栏联动修复完成报告-Gemini-4-Neon.md)，密码日志决定见 [运行日志明文密码决定与警告行为](docs/20261121-0012-运行日志保留明文密码决定与警告行为说明-Claude-Opus-5.5.md)。
+
+`0.8.40`（2026-12-07）：完成批次 50——① 在 `ArchiveProcessRunner` 中新增 `BoundedTextCapture` 头尾有界字符缓冲（默认单流上限 4 MiB），统一 `stdout` 与 `stderr` 分块流式采集并防止超大规模输出触发无界内存峰值，同时确保逐行子进度回调与坏块提前终止探测完全无损；② 扩展 `scripts/package-linux.sh` 支持 `--arch x64|arm64`（`arm64` 复用 `tools/7zip/linux-arm64/7zz` 且不纳入 x64 专用的 `tools/rarLinux`，修正 `tools/rarLinux` 11 文件注释笔误），并在 `scripts/package-all.sh --check` 中纳入 `--arch arm64 --check`；③ 将 `经验/README.md` 及相关专题文档基线刷新至 `0.8.40`；④ 新增第 `128` 项单元测试 `TestArchiveProcessRunnerBoundedOutputAndLinuxArm64Script`；Release 编译 0 警告 0 错误，真实 `Case-sensitive APFS` 卷 **0-SKIP 通过全部 128 项单元测试**，Linux ARM64 打包自检与 `.tar.gz` 产物结构核验通过，43 项经验实测、158 项端到端夹具、5 项冒烟检查及 4 项界面冒烟全过，macOS 应用 `0.8.40` 已安装并在后台运行。详见 [v0.8.40 完成报告](docs/20261207-0134-v0.8.40进程有界输出LinuxARM64打包与经验库刷新完成报告-Gemini-4-Neon.md)。
 
 `0.8.39`（2026-12-05）：完成批次 49——① 新增 `RefreshDebounceCoordinator` 为 `MainWindowViewModel` 路径刷新提供可取消代次防抖并在 `Dispose` 释放，并将输出目录大小统计 `UpdateOutputSizeAsync` 移至后台线程（目录为空或不存在时重置为 `0.0GB`）；② 在 `App.axaml.cs` 的 `StopMacStatusBarHelper` 补齐 `Process.Dispose()` 句柄回收，并在 `StatusBarHelper.swift` 与主进程间建立无缓冲标准输出管道指令（`toggle` / `show` / `quit`），彻底消除隐身托盘显隐错位与退出绕过关窗确认保护；③ 新增第 `127` 项单元测试 `TestRefreshDebounceAndStatusBarWiring`；Release 编译 0 警告 0 错误，真实 `Case-sensitive APFS` 卷 **0-SKIP 通过全部 127 项单元测试**，43 项经验实测、158 项端到端夹具、5 项冒烟检查及 4 项界面冒烟全过，macOS 应用 `0.8.39` 已安装并在后台运行。详见 [v0.8.39 完成报告](docs/20261205-0051-v0.8.39GUI防抖异步统计与macOS状态栏联动修复完成报告-Gemini-4-Neon.md)。
 

@@ -760,6 +760,84 @@ internal static partial class Program
             "ArchiveEngineRouter 必须使用 IsAvailableAsync");
     }
 
+    // Gemini-4-Neon, 2026-12-07：批次 50——验证进程流头尾有界缓冲、超限后行级回调/坏块拦截无损，以及 Linux ARM64 打包脚本契约。
+    private static async Task TestArchiveProcessRunnerBoundedOutputAndLinuxArm64Script()
+    {
+        // 1. 直接验证 BoundedTextCapture 在未超限、恰好满限、分块超限、单块超限四类边界下的行为。
+        var exactCapture = new ArchiveProcessRunner.BoundedTextCapture(20);
+        var exactChars = "0123456789abcdefghij".ToCharArray();
+        exactCapture.Append(exactChars, 0, exactChars.Length);
+        AssertEqual(0L, exactCapture.OmittedChars);
+        AssertEqual("0123456789abcdefghij", exactCapture.ToString());
+
+        var splitOverflow = new ArchiveProcessRunner.BoundedTextCapture(20);
+        var headTailSeed = "HEAD_01234".ToCharArray();
+        var middleChunk = "12345678".ToCharArray();
+        var endChunk = "_TAIL98765".ToCharArray();
+        splitOverflow.Append(headTailSeed, 0, headTailSeed.Length);
+        splitOverflow.Append(middleChunk, 0, middleChunk.Length);
+        splitOverflow.Append(endChunk, 0, endChunk.Length);
+        AssertEqual(8L, splitOverflow.OmittedChars);
+        var splitText = splitOverflow.ToString();
+        Assert(splitText.StartsWith("HEAD_01234", StringComparison.Ordinal), $"分块超限必须保留头部: {splitText}");
+        Assert(splitText.EndsWith("_TAIL98765", StringComparison.Ordinal), $"分块超限必须保留尾部: {splitText}");
+        Assert(splitText.Contains("[output truncated: omitted 8 chars]", StringComparison.Ordinal),
+            $"分块超限必须包含精确省略计数: {splitText}");
+
+        var bulkOverflow = new ArchiveProcessRunner.BoundedTextCapture(16);
+        var bulkChars = "AAAAAA_middle_padding_0123456789_ZZZZZZ".ToCharArray();
+        bulkOverflow.Append(bulkChars, 0, bulkChars.Length);
+        var bulkText = bulkOverflow.ToString();
+        AssertEqual((long)(bulkChars.Length - 16), bulkOverflow.OmittedChars);
+        Assert(bulkText.StartsWith("AAAAAA_m", StringComparison.Ordinal), $"单块超限必须保留前 8 字符: {bulkText}");
+        Assert(bulkText.EndsWith("9_ZZZZZZ", StringComparison.Ordinal), $"单块超限必须保留后 8 字符: {bulkText}");
+
+        if (!OperatingSystem.IsWindows())
+        {
+            // 2. 真实子进程验证：超过 120 字符捕获上限时 stdout 保留首尾+截断标记，且 onOutputLine 仍无损收到全部 40 行。
+            var runner = new ArchiveProcessRunner("/bin/sh", "sh", maxCapturedChars: 120);
+            var lines = new List<string>();
+            var script = "i=1; while [ \"$i\" -le 40 ]; do printf 'LINE-%02d-payload\\n' \"$i\"; i=$((i+1)); done";
+            var outputResult = await runner.RunAsync(
+                ["-c", script],
+                CancellationToken.None,
+                onOutputLine: line => lines.Add(line));
+            AssertEqual(0, outputResult.ExitCode);
+            AssertEqual(40, lines.Count);
+            AssertEqual("LINE-01-payload", lines[0]);
+            AssertEqual("LINE-40-payload", lines[39]);
+            Assert(outputResult.StandardOutput.Contains("LINE-01-payload", StringComparison.Ordinal),
+                "有界输出必须保留首行头部上下文");
+            Assert(outputResult.StandardOutput.Contains("LINE-40-payload", StringComparison.Ordinal),
+                "有界输出必须保留末行尾部摘要");
+            Assert(outputResult.StandardOutput.Contains("[output truncated: omitted", StringComparison.Ordinal),
+                "超限输出必须附带截断标记");
+
+            // 3. stderr 先刷屏超出 120 字符后再输出 CRC 损坏行，onFatalLine 依然必须触发 ArchiveFatalOutputException。
+            var fatalScript = "i=1; while [ \"$i\" -le 20 ]; do printf 'STDERR-FILLER-%02d\\n' \"$i\" >&2; i=$((i+1)); done; printf 'ERROR: CRC Failed : big.bin\\n' >&2; sleep 10";
+            await AssertThrowsAsync<ArchiveFatalOutputException>(runner.RunAsync(
+                ["-c", fatalScript],
+                CancellationToken.None,
+                onFatalLine: ArchiveSubProgressParser.TryParseFatalError));
+        }
+
+        // 4. 静态校验 Linux ARM64 打包脚本与统一入口。
+        var repoRoot = FindRepositoryRoot();
+        var linuxScript = File.ReadAllText(Path.Combine(repoRoot, "scripts", "package-linux.sh"));
+        Assert(linuxScript.Contains("--arch", StringComparison.Ordinal), "package-linux.sh 必须支持 --arch 参数");
+        Assert(linuxScript.Contains("linux-arm64", StringComparison.Ordinal) ||
+               (linuxScript.Contains("arm64", StringComparison.Ordinal) && linuxScript.Contains("linux-${arch}", StringComparison.Ordinal)),
+            "package-linux.sh 必须包含 linux-arm64 构建路径");
+        Assert(linuxScript.Contains("tools/7zip/${rid}/7zz", StringComparison.Ordinal),
+            "package-linux.sh 必须核验按架构对应的官方 7zz");
+        Assert(!linuxScript.Contains("12 个文件", StringComparison.Ordinal),
+            "package-linux.sh 不得保留 tools/rarLinux 12 个文件的过期笔误");
+
+        var packageAllScript = File.ReadAllText(Path.Combine(repoRoot, "scripts", "package-all.sh"));
+        Assert(packageAllScript.Contains("--arch arm64 --check", StringComparison.Ordinal),
+            "package-all.sh --check 必须纳入 linux-arm64 自检");
+    }
+
     // Gemini 4 Neon, 2026-11-26：批次 35——验证 ArchiveResult 不可变及警告策略返回新实例。
     private static Task TestArchiveResultImmutability()
     {
