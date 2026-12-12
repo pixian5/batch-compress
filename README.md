@@ -4,11 +4,11 @@
 
 跨平台桌面批处理工具，使用 Avalonia UI 和 .NET 11 构建。应用通过 RAR/WinRAR 与官方 7-Zip 命令行程序执行压缩和解压，界面与业务逻辑均可运行于 Windows、macOS 和 Linux。
 
-当前版本：`0.8.40`（进程有界输出、Linux ARM64 打包与经验库基线刷新）。版本号唯一来源为仓库根目录 `VERSION` 文件，csproj、程序集信息、CLI 版本查询、macOS Info.plist 与打包产物命名均读取它。
+当前版本为 `0.8.41`。版本号由根目录 `VERSION` 文件统一维护。
 
 ## 当前开发进度
 
-最新进度见 [当前开发进度](docs/20261207-0134-当前开发进度-Gemini-4-Neon.md)，当前待办入口见 [下一步待实现](docs/20261207-0134-下一步待实现-Gemini-4-Neon.md)；**最新整体分析**见 [整体分析与下一步开发建议（0.8.37）](docs/20261205-0011-整体分析与下一步开发建议-Gemini-4-Neon.md)，本轮实现见 [v0.8.40 完成报告](docs/20261207-0134-v0.8.40进程有界输出LinuxARM64打包与经验库刷新完成报告-Gemini-4-Neon.md)，上一轮实现见 [v0.8.39 完成报告](docs/20261205-0051-v0.8.39GUI防抖异步统计与macOS状态栏联动修复完成报告-Gemini-4-Neon.md)，密码日志决定见 [运行日志明文密码决定与警告行为](docs/20261121-0012-运行日志保留明文密码决定与警告行为说明-Claude-Opus-5.5.md)。
+`0.8.41`（2026-12-12）修复并发解压误删输出、覆盖解压失败破坏原文件、压缩中断误删备份和并发报告来源串位。Windows 发布配置构建以及实际归档往返、文件占用和严格解压验证均通过。详细记录见 [当前开发进度](docs/20261212-1926-当前开发进度-GPT-6.md)和 [归档事务修复及验证](docs/20261212-1926-归档事务修复及验证-GPT-6.md)。
 
 `0.8.40`（2026-12-07）：完成批次 50——① 在 `ArchiveProcessRunner` 中新增 `BoundedTextCapture` 头尾有界字符缓冲（默认单流上限 4 MiB），统一 `stdout` 与 `stderr` 分块流式采集并防止超大规模输出触发无界内存峰值，同时确保逐行子进度回调与坏块提前终止探测完全无损；② 扩展 `scripts/package-linux.sh` 支持 `--arch x64|arm64`（`arm64` 复用 `tools/7zip/linux-arm64/7zz` 且不纳入 x64 专用的 `tools/rarLinux`，修正 `tools/rarLinux` 11 文件注释笔误），并在 `scripts/package-all.sh --check` 中纳入 `--arch arm64 --check`；③ 将 `经验/README.md` 及相关专题文档基线刷新至 `0.8.40`；④ 新增第 `128` 项单元测试 `TestArchiveProcessRunnerBoundedOutputAndLinuxArm64Script`；Release 编译 0 警告 0 错误，真实 `Case-sensitive APFS` 卷 **0-SKIP 通过全部 128 项单元测试**，Linux ARM64 打包自检与 `.tar.gz` 产物结构核验通过，43 项经验实测、158 项端到端夹具、5 项冒烟检查及 4 项界面冒烟全过，macOS 应用 `0.8.40` 已安装并在后台运行。详见 [v0.8.40 完成报告](docs/20261207-0134-v0.8.40进程有界输出LinuxARM64打包与经验库刷新完成报告-Gemini-4-Neon.md)。
 
@@ -144,7 +144,7 @@
 
 ## 下一步待实现
 
-压缩不完整已在 `0.8.22` 改为直接判失败。**未验证**：Windows 上“文件被别的程序占用”也会返回码 1，这种情况还没在 Windows 真机上验证，已列入待办。其余为 Windows/Linux 真机验证与界面截图确认。详见[下一步待实现](docs/20261121-0029-下一步待实现-Claude-Opus-5.5.md)。以下为上一轮记录：Windows/Linux 真机验证继续按项目决定暂缓；可选改进是按卷检测大小写敏感能力。并发输入框已完成代码修复，但本轮未能取得界面截图，待 Computer Use 窗口读取恢复后可补做视觉确认。细节见[下一步待实现](docs/20261120-1648-下一步待实现-GPT-6.md)。
+后续在 Apple Silicon Mac（苹果芯片电脑）和 Linux 复测发布包及归档处理，并补充 Windows 图形界面验收。详见 [下一步待实现](docs/20261212-1926-下一步待实现-GPT-6.md)。
 
 **项目定位**：这是一个**本地应用**，交付与验证全部在本机完成，不依赖云端持续集成或发布。
 按用户决定，macOS 正式签名与公证、RAR 随 Linux 产物分发的许可结论、云端 Actions 三类事项均不再处理，也不再列为待办；仓库内 `.github/workflows/` 仅作历史资产保留。
@@ -170,14 +170,14 @@ open /Applications/BatchCompress.Avalonia.app
 
 ## 依赖与平台
 
-源码运行需要 .NET 11 SDK。RAR 需要用户自行安装或在私有发布流程中注入完整 RAR/WinRAR；其它支持格式使用官方 7-Zip 命令行程序。发布产物（含默认 macOS 应用包）只携带官方 7zz，不打包任何第三方 RAR/WinRAR 二进制或注册文件。
+源码构建需要 .NET 11 SDK（开发工具包）。非 RAR 格式使用官方 7-Zip（归档工具）。归档工具的来源与打包方式按平台区分。
 
 - 所有平台：`BATCHCOMPRESS_RAR_PATH` 可指定一个完整的、用户已获授权的 `rar` 可执行文件，并优先于默认查找路径；`BATCHCOMPRESS_7ZZ_PATH` 可显式指定官方 `7zz` 路径，程序不再从当前工作目录查找它。
 - Windows：**发布包不携带 7-Zip**。首次运行（界面启动或命令行真实执行）时若找不到 7-Zip，会从 7-Zip 官方渠道自动下载并安装到当前用户目录 `%LOCALAPPDATA%\BatchCompress\7zip`，不需要管理员权限；下载优先使用官方发布接口给出的 SHA-256 校验值，校验不通过会拒绝安装。自动安装失败时会提示手动从 <https://www.7-zip.org/download.html> 安装。创建 RAR 仍需安装 WinRAR。
 - macOS：项目内含官方 7-Zip 26.05 universal `7zz`；RAR 可安装到系统。Apple Silicon 应用包由 `scripts/package-macos.sh` 生成并安装到 `/Applications`；若要私有注入 RAR，设置 `BATCHCOMPRESS_RAR_DIR` 为同时含 `rar`、`unrar` 的目录。
-- Linux：项目内分别包含官方 7-Zip 26.05 x64、ARM64 `7zz`；RAR 可安装到系统。
+- Linux：项目内分别包含官方 7-Zip 26.05 x64、ARM64 `7zz`。默认 x64 打包复制 `tools/rarLinux/`，可传 `--no-rar` 省略。ARM64 构建不复制该目录。
 
-**RAR 二进制许可风险（已知并保留）**：仓库内仍保留一份历史提交的 Linux x64 单文件 `rar`（`tools/rarLinux/rar`）。它不属于 win.rar GmbH 许可协议允许分发的“完整且未修改的官方分发包”，按该协议第 3a、3b 条，对外分发与打包进其它软件包均需书面许可。当前构建不会把它复制到输出目录，运行时不依赖它。风险事实、协议原文依据与可选处置见 [docs/20260929-2351-RAR二进制许可风险说明-未标注.md](docs/20260929-2351-RAR二进制许可风险说明-未标注.md)。
+早期仅保留单文件 `rar` 时的分发风险，见 [历史风险说明](docs/20260929-2351-RAR二进制许可风险说明-未标注.md)。当前包内容以项目文件和打包脚本为准。
 
 仅 `rar` 可用于创建 RAR 归档；`unrar` 不能完成压缩。
 
@@ -234,8 +234,8 @@ open /Applications/BatchCompress.Avalonia.app
 
 `docs/` 保存按 `YYYYMMDD-HHMM-标题-模型名.md` 命名的进度、决策与风险记录。下面只登记**当前有效**的几份：
 
-- [当前开发进度](docs/20261127-1046-当前开发进度-Gemini-4-Neon.md)：`0.8.28` 状态与质量边界。
-- [下一步待实现](docs/20261127-1046-下一步待实现-Gemini-4-Neon.md)：仅余物理 Windows/Linux 真机复核。
+- [当前开发进度](docs/20261212-1926-当前开发进度-GPT-6.md)记录 0.8.41 修复与验收结果。
+- [下一步待实现](docs/20261212-1926-下一步待实现-GPT-6.md)记录仍需复核的平台及恢复能力。
 - [v0.8.28 收官报告](docs/20261127-1046-v0.8.28按卷大小写检测与全平台验证收官报告-Gemini-4-Neon.md)：按卷大小写检测、真实 APFS 卷 0-SKIP 实测与三平台发布构建验证。
 - [v0.8.27 完成报告](docs/20261127-1038-v0.8.27失败项一键重试与校验完善完成报告-Gemini-4-Neon.md)：失败项一键加载重试、`COMMAND_LINE.md` 补全与严格解压夹具。
 - [v0.8.26 完成报告](docs/20261127-1025-v0.8.26解压警告智能分级判定完成报告-Gemini-4-Neon.md)：解压返回码 1 三层智能分级判定（方案 A）。

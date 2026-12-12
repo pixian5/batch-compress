@@ -506,8 +506,7 @@ internal static partial class Program
     {
         if (!OperatingSystem.IsMacOS())
         {
-            Console.WriteLine("SKIP 官方 7zz 真实压缩解压: 当前不是 macOS");
-            return;
+            throw new TestSkippedException("该测试需要 macOS 项目内 7zz");
         }
 
         var executable = Path.Combine(AppContext.BaseDirectory, "tools", "7zip", "macos", "7zz");
@@ -704,8 +703,7 @@ internal static partial class Program
     {
         if (OperatingSystem.IsWindows())
         {
-            Console.WriteLine("SKIP 进程输出流式回调: Windows 使用单独的进程行为测试");
-            return;
+            throw new TestSkippedException("Windows 使用单独的进程行为测试");
         }
 
         var runner = new ArchiveProcessRunner("/bin/sh", "sh");

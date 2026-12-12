@@ -30,12 +30,13 @@ internal sealed class PreparedCompressionItem : PreparedBatchItem
 
     // WorkBuddy, 2026-11-17：0.8.15——覆盖模式先把旧卷改名备份，成功后再删除；
     // 失败或取消时按备份路径恢复，避免新归档失败导致新旧全失。
-    public List<OutputBackup> OutputBackups { get; } = new();
+    public CompressionOutputTransaction? OutputTransaction { get; set; }
+    public bool CleanupCompleted { get; set; }
+    public bool ExecutionStarted { get; set; }
 
     public override string BuildFailedLogMessage(string? errorMessage) =>
         $"Compression failed: {DisplayName} - {errorMessage}";
 
-    internal sealed record OutputBackup(string OriginalPath, string BackupPath);
 }
 
 /// <summary>
@@ -202,50 +203,47 @@ internal sealed class CompressionItemAdapter : IBatchItemAdapter<string>
     public async Task<ArchiveResult> ExecuteAsync(PreparedBatchItem item, CancellationToken cancellationToken)
     {
         var prepared = (PreparedCompressionItem)item;
-        var preExistingFiles = SnapshotOutputFiles(prepared.OutputPath);
-        prepared.PreExistingOutputFiles = preExistingFiles;
-
-        if (prepared.Options.ExistingFileMode == ExistingFileMode.Overwrite && preExistingFiles.Count > 0)
-        {
-            if (!TryPrepareOutputReplacement(prepared, out var backupError))
-            {
-                return new ArchiveResult
-                {
-                    Success = false,
-                    ExitCode = -5,
-                    ErrorMessage = backupError ?? "无法备份已有归档"
-                };
-            }
-
-            // 旧文件已移到备份名；失败清理应删除本次写出的最终路径，而不是把它们当成“原有文件”保护。
-            prepared.PreExistingOutputFiles = new HashSet<string>(FileSystemPathIdentity.GetComparer(prepared.OutputPath));
-        }
-
+        using var outputTransaction = new CompressionOutputTransaction(prepared.OutputPath, [],
+            message => Log(LogLevel.Warning, message), message => Log(LogLevel.Debug, message));
+        prepared.OutputTransaction = outputTransaction;
         try
         {
+            // GPT-6, 2026-12-12：输出主文件暂时不存在也可能有覆盖任务在途，先锁定后再读取归档组。
+            outputTransaction.LockOutput();
+            var preExistingFiles = SnapshotOutputFiles(prepared.OutputPath);
+            prepared.PreExistingOutputFiles = preExistingFiles;
+            var existingArchives = ArchiveVolumeResolver.ResolveOutputFiles(prepared.OutputPath);
+            if (prepared.Options.ExistingFileMode == ExistingFileMode.Overwrite && existingArchives.Count > 0)
+            {
+                outputTransaction.Begin(existingArchives);
+            }
+
+            prepared.ExecutionStarted = true;
             var result = await _archiveEngine.CompressAsync(
                 prepared.SourcePath, prepared.OutputPath, prepared.Options, cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
 
             if (!result.Success)
             {
-                CleanupFailedCompressionOutput(prepared.OutputPath, prepared.PreExistingOutputFiles);
-                RestoreOutputBackups(prepared);
-                // 恢复后的旧文件要重新纳入“原有文件”保护，避免 Pipeline 随后调用
-                // OnExecutionFailed 时把它们当成本次残片删掉。
-                prepared.PreExistingOutputFiles = preExistingFiles;
+                OnExecutionFailed(prepared);
             }
             else
             {
-                DeleteOutputBackups(prepared);
+                if (outputTransaction.HasJournal) outputTransaction.Commit();
+                prepared.CleanupCompleted = true;
             }
 
             return result;
         }
+        catch (IOException ex) when (!prepared.ExecutionStarted)
+        {
+            OnExecutionFailed(prepared);
+            Log(LogLevel.Warning, $"输出准备失败：{prepared.OutputPath}。{ex.Message}");
+            return new ArchiveResult { Success = false, ExitCode = -5, ErrorMessage = ex.Message };
+        }
         catch (Exception)
         {
-            CleanupFailedCompressionOutput(prepared.OutputPath, prepared.PreExistingOutputFiles);
-            RestoreOutputBackups(prepared);
-            prepared.PreExistingOutputFiles = preExistingFiles;
+            OnExecutionFailed(prepared);
             throw;
         }
         finally
@@ -298,95 +296,25 @@ internal sealed class CompressionItemAdapter : IBatchItemAdapter<string>
     public void OnExecutionFailed(PreparedBatchItem item)
     {
         var prepared = (PreparedCompressionItem)item;
-        CleanupFailedCompressionOutput(prepared.OutputPath, prepared.PreExistingOutputFiles);
-        RestoreOutputBackups(prepared);
-    }
-
-    /// <summary>把已存在的输出卷改名备份；遇到上次残留的备份先按时间恢复或清理。</summary>
-    private bool TryPrepareOutputReplacement(PreparedCompressionItem prepared, out string? error)
-    {
-        error = null;
-        foreach (var originalPath in ArchiveVolumeResolver.ResolveOutputFiles(prepared.OutputPath))
-        {
-            var backupPath = originalPath + OutputBackupRecovery.BackupSuffix;
-            try
-            {
-                OutputBackupRecovery.TryRecoverPair(originalPath, backupPath);
-
-                File.Move(originalPath, backupPath);
-                prepared.OutputBackups.Add(new PreparedCompressionItem.OutputBackup(originalPath, backupPath));
-            }
-            catch (Exception ex)
-            {
-                RestoreOutputBackups(prepared);
-                error = $"无法备份已有归档 {originalPath}: {ex.Message}";
-                return false;
-            }
-        }
-
-        return true;
+        if (prepared.CleanupCompleted || prepared.PreExistingOutputFiles is null) return;
+        // 有记录时先验证并恢复旧卷，然后清理本次新增的临时文件。
+        prepared.OutputTransaction?.Rollback();
+        if (prepared.ExecutionStarted)
+            CleanupFailedCompressionOutput(prepared.OutputPath, prepared.PreExistingOutputFiles);
+        prepared.CleanupCompleted = true;
     }
 
     private void RecoverOutputDirectoryOnce(string directory)
     {
         lock (_recoveryGate)
         {
-            if (!_recoveredOutputDirectories.Add(directory))
+            if (_recoveredOutputDirectories.Contains(directory))
             {
                 return;
             }
+            OutputBackupRecovery.RecoverDirectory(directory);
+            _recoveredOutputDirectories.Add(directory);
         }
-
-        OutputBackupRecovery.RecoverDirectory(directory);
-    }
-
-    private void RestoreOutputBackups(PreparedCompressionItem prepared)
-    {
-        for (var index = prepared.OutputBackups.Count - 1; index >= 0; index--)
-        {
-            var backup = prepared.OutputBackups[index];
-            try
-            {
-                if (!File.Exists(backup.BackupPath))
-                {
-                    continue;
-                }
-
-                if (File.Exists(backup.OriginalPath))
-                {
-                    File.Delete(backup.OriginalPath);
-                }
-
-                File.Move(backup.BackupPath, backup.OriginalPath);
-            }
-            catch (Exception ex)
-            {
-                Log(LogLevel.Warning, $"恢复已有归档失败: {backup.OriginalPath}，错误: {ex.Message}");
-            }
-        }
-
-        prepared.OutputBackups.Clear();
-    }
-
-    private void DeleteOutputBackups(PreparedCompressionItem prepared)
-    {
-        foreach (var backup in prepared.OutputBackups)
-        {
-            try
-            {
-                if (File.Exists(backup.BackupPath))
-                {
-                    File.Delete(backup.BackupPath);
-                }
-            }
-            catch (Exception ex)
-            {
-                // 删除失败不影响新归档；下次覆盖前会按时间判断并清理。
-                Log(LogLevel.Warning, $"删除归档备份失败: {backup.BackupPath}，错误: {ex.Message}");
-            }
-        }
-
-        prepared.OutputBackups.Clear();
     }
 
     private static IReadOnlySet<string> SnapshotOutputFiles(string outputPath)

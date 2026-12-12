@@ -26,8 +26,7 @@ internal static partial class Program
     {
         if (OperatingSystem.IsWindows())
         {
-            Console.WriteLine("SKIP 异步输出与参数边界: Windows 使用单独的进程行为测试");
-            return;
+            throw new TestSkippedException("Windows 使用单独的进程行为测试");
         }
 
         var runner = new WinRarProcessRunner("/bin/sh");

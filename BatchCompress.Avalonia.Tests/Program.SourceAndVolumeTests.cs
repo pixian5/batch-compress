@@ -53,8 +53,7 @@ internal static partial class Program
         var baseDir = ResolveCaseSensitiveBaseDirectory();
         if (baseDir == null)
         {
-            Console.WriteLine("SKIP 大小写歧义跳过: 需要区分大小写的文件系统（可设置 BATCHCOMPRESS_CASE_SENSITIVE_DIR）");
-            return;
+            throw new TestSkippedException("需要区分大小写的文件系统（可设置 BATCHCOMPRESS_CASE_SENSITIVE_DIR）");
         }
 
         var L = LocalizationService.Instance.Strings;

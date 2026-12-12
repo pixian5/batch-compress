@@ -148,7 +148,7 @@ internal static partial class Program
                     AssertEqual(1, realFinal.FailCount);
                     Assert(File.Exists(locked), "压缩不完整时不得删除来源");
                     AssertEqual("old archive", File.ReadAllText(oldArchive));
-                    AssertEqual(1, Directory.GetFiles(pipelineOut).Length);
+                    AssertEqual(1, ArchiveVolumeResolver.ResolveOutputFiles(oldArchive).Count);
                 }
                 finally
                 {
@@ -157,7 +157,7 @@ internal static partial class Program
             }
             else
             {
-                Console.WriteLine("SKIP 真实 7zz 警告返回码: 当前不是 macOS");
+                SkipCheck("归档警告测试的真实 7zz 权限场景需要 macOS，其余策略检查已执行");
             }
         }
         finally

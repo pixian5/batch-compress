@@ -153,6 +153,12 @@ logs/
 # Local packaging output
 .artifacts/
 
+# GPT-6, 2026-12-12：本地归档事务、恢复副本及解压暂存目录不纳入源码。
+*.batchcompress-backup
+*.batchcompress-transaction.json*
+*.batchcompress-interrupted-*
+.batchcompress-extract-*/
+
 # AI 工具本地数据
 .freebuff/
 

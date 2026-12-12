@@ -61,6 +61,9 @@ try {
     $LockStream.Dispose()
     $LockStream = $null
 
+    # GPT-6, 2026-12-12：上一轮启用了删除来源，正常文件可能已按预期被删；重建独立闭环夹具。
+    Set-Content -LiteralPath $OkFile -Value "ok payload" -Encoding UTF8
+
     Write-Host "== 3. 验证正常压缩与 --strict-extract 解压闭环 =="
     $CleanOut = Join-Path $TempRoot "clean-out"
     $ExtractOut = Join-Path $TempRoot "extract-out"
@@ -75,6 +78,10 @@ try {
     if (-not (Test-Path (Join-Path $ExtractOut "ok.txt"))) {
         throw "严格解压后未找到 ok.txt"
     }
+    if ((Get-FileHash -LiteralPath $OkFile -Algorithm SHA256).Hash -ne
+        (Get-FileHash -LiteralPath (Join-Path $ExtractOut "ok.txt") -Algorithm SHA256).Hash) {
+        throw "严格解压后的内容与来源不一致"
+    }
 
     Write-Host "PASS: Windows 真机全部验证通过！"
 }
@@ -82,8 +89,13 @@ finally {
     if ($null -ne $LockStream) {
         $LockStream.Dispose()
     }
-    if (Test-Path $TempRoot) {
-        Remove-Item -Path $TempRoot -Recurse -Force -ErrorAction SilentlyContinue
+    if (Test-Path -LiteralPath $TempRoot) {
+        $ResolvedTempRoot = [System.IO.Path]::GetFullPath($TempRoot)
+        $AllowedTempParent = [System.IO.Path]::GetFullPath([System.IO.Path]::GetTempPath()).TrimEnd('\') + '\'
+        if ($ResolvedTempRoot.StartsWith($AllowedTempParent, [System.StringComparison]::OrdinalIgnoreCase) -and
+            [System.IO.Path]::GetFileName($ResolvedTempRoot).StartsWith('bc-win-verify-')) {
+            Remove-Item -LiteralPath $ResolvedTempRoot -Recurse -Force -ErrorAction SilentlyContinue
+        }
     }
     Pop-Location
 }

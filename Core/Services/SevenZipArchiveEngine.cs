@@ -103,7 +103,10 @@ public sealed class SevenZipArchiveEngine : IArchiveEngine
             var result = await ExecuteAsync(
                 arguments, cancellationToken, options.OutputLineHandler,
                 ArchiveSubProgressParser.TryParseFatalError).ConfigureAwait(false);
-            return CompressionWarningPolicy.ApplyForExtraction(result, "7-Zip", options.StrictExtract);
+            return CompressionWarningPolicy.ApplyForExtraction(result, "7-Zip", options.StrictExtract) with
+            {
+                RenameConflictingExtractedFiles = options.ExistingFileMode == ExistingFileMode.Update
+            };
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {

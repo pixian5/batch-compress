@@ -560,7 +560,7 @@ internal static partial class Program
         var caseSensitiveDir = ResolveCaseSensitiveBaseDirectory();
         if (caseSensitiveDir == null)
         {
-            Console.WriteLine("SKIP 跨卷路径比较深测: 需要区分大小写的文件系统（可设置 BATCHCOMPRESS_CASE_SENSITIVE_DIR）");
+            SkipCheck("跨卷路径测试的深测需要区分大小写的文件系统，其余检查已执行");
             return;
         }
 

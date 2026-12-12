@@ -1,5 +1,7 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 
 namespace BatchCompress.Avalonia.Core.Services.Pipeline;
 
@@ -18,45 +20,42 @@ internal static class OutputBackupRecovery
             return;
         }
 
-        foreach (var backupPath in Directory.EnumerateFiles(
-                     directory, "*" + BackupSuffix, SearchOption.TopDirectoryOnly))
+        // GPT-6, 2026-12-12：先记录已有备份。新事务先写记录再生成备份，不会被本轮当作旧版备份恢复。
+        var existingBackups = Directory.GetFiles(directory, "*" + BackupSuffix, SearchOption.TopDirectoryOnly);
+        var ownedBackups = new HashSet<string>(FileSystemPathIdentity.GetComparer(directory));
+        var hasActiveTransaction = false;
+        foreach (var journalPath in Directory.EnumerateFiles(directory,
+                     "*" + CompressionOutputTransaction.JournalSuffix, SearchOption.TopDirectoryOnly).ToArray())
         {
+            hasActiveTransaction |= !CompressionOutputTransaction.Recover(journalPath, ownedBackups);
+        }
+
+        // 存活事务的记录可能正在更新，不读取它猜测所有权；本轮暂缓旧版散落备份恢复。
+        if (hasActiveTransaction) return;
+        foreach (var backupPath in existingBackups)
+        {
+            if (ownedBackups.Contains(backupPath)) continue;
             var originalPath = backupPath[..^BackupSuffix.Length];
             TryRecoverPair(originalPath, backupPath);
         }
     }
 
     /// <summary>
-    /// 最终文件缺失 → 恢复备份；最终文件存在 → 按时间判断：
-    /// 备份更新说明上次替换失败，恢复备份；否则是成功后的陈旧备份，删除。
+    /// GPT-6, 2026-12-12：旧版无事务记录的备份无法证明是否成功，保留新文件再恢复旧副本。
+    /// 新版由整组事务的 committed 状态决定清理，绝不依赖修改时间。
     /// </summary>
     internal static void TryRecoverPair(string originalPath, string backupPath)
     {
-        try
+        if (!File.Exists(backupPath))
         {
-            if (!File.Exists(backupPath))
-            {
-                return;
-            }
-
-            if (!File.Exists(originalPath))
-            {
-                File.Move(backupPath, originalPath);
-                return;
-            }
-
-            if (File.GetLastWriteTimeUtc(backupPath) > File.GetLastWriteTimeUtc(originalPath))
-            {
-                File.Delete(originalPath);
-                File.Move(backupPath, originalPath);
-                return;
-            }
-
-            File.Delete(backupPath);
+            return;
         }
-        catch
+
+        if (File.Exists(originalPath))
         {
-            // 恢复是尽力而为；单个文件失败不阻止后续条目，下一次覆盖前仍会重试。
+            File.Move(originalPath, originalPath + $".batchcompress-interrupted-{Guid.NewGuid():N}");
         }
+        // 恢复失败向上报告，阻止后续覆盖破坏仍保留的副本。
+        File.Move(backupPath, originalPath);
     }
 }

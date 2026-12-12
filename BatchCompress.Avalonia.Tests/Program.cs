@@ -181,18 +181,31 @@ internal static partial class Program
             // 批次 49（0.8.39）——GUI 防抖协调、异步输出大小统计与 macOS 状态栏管道联动守护。
             ("刷新防抖与macOS状态栏联动", TestRefreshDebounceAndStatusBarWiring),
             // 批次 50（0.8.40）——进程有界头尾输出缓冲（无损流式回调/坏块探测）与 Linux ARM64 打包校验。
-            ("进程有界输出与LinuxARM64打包", TestArchiveProcessRunnerBoundedOutputAndLinuxArm64Script)
+            ("进程有界输出与LinuxARM64打包", TestArchiveProcessRunnerBoundedOutputAndLinuxArm64Script),
+            ("并发解压事务隔离与来源身份", TestConcurrentExtractionTransactionsAndIdentity),
+            ("覆盖解压原内容与提交回滚", TestExtractionPreservesOverwrittenContentAndCommitRollback),
+            ("解压提交既有文件策略", TestExtractionCommitExistingFilePolicies),
+            ("覆盖归档中断事务恢复", TestInterruptedArchiveReplacementRecovery),
+            ("本机归档事务真实往返", TestNativeArchiveTransactions)
         };
 
         // GLM-5.3, 2026-11-03：跑完全部测试后统一输出失败汇总，CI 中一次可见所有失败项；
         // 有任一失败仍返回 1，保持非零退出状态的自动化约定。
         var failures = new List<string>();
+        var skipped = new List<string>();
+        var passed = 0;
         foreach (var test in tests)
         {
             try
             {
                 await test.Run();
+                passed++;
                 Console.WriteLine($"PASS {test.Name}");
+            }
+            catch (TestSkippedException ex)
+            {
+                skipped.Add(test.Name);
+                Console.WriteLine($"SKIP {test.Name}: {ex.Message}");
             }
             catch (Exception ex)
             {
@@ -201,6 +214,7 @@ internal static partial class Program
             }
         }
 
+        Console.WriteLine($"测试汇总：共 {tests.Length} 项，通过 {passed} 项，跳过 {skipped.Count} 项，失败 {failures.Count} 项；另有 {SkippedChecks.Count} 处环境检查跳过。");
         if (failures.Count > 0)
         {
             Console.Error.WriteLine();
@@ -212,7 +226,7 @@ internal static partial class Program
             return 1;
         }
 
-        Console.WriteLine($"全部 {tests.Length} 项测试通过。");
+        Console.WriteLine("所有已执行测试通过。");
         return 0;
     }
 

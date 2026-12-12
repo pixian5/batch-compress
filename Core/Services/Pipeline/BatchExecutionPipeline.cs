@@ -281,8 +281,12 @@ public sealed class BatchExecutionPipeline<TInput>
                         {
                             lock (gate)
                             {
-                                if (percent.Value != progressInfo.SubProgressPercent)
+                                if (percent.Value != progressInfo.SubProgressPercent ||
+                                    progressInfo.CurrentSourcePath != item.CurrentSourcePath)
                                 {
+                                    BindCurrentItem(progressInfo, item);
+                                    progressInfo.Message = item.StartedMessage;
+                                    progressInfo.IsError = false;
                                     progressInfo.SubProgressPercent = percent.Value;
                                     progress.Report(CloneProgress(progressInfo));
                                 }
@@ -303,6 +307,7 @@ public sealed class BatchExecutionPipeline<TInput>
                     }
                     lock (gate)
                     {
+                        BindCurrentItem(progressInfo, item);
                         progressInfo.SubProgressPercent = null;
                         ReportArchiveOutput(item.CommandLabel, result, progressInfo, progress);
                     }
@@ -333,6 +338,7 @@ public sealed class BatchExecutionPipeline<TInput>
                         var sizeLimitJustReached = false;
                         lock (gate)
                         {
+                            BindCurrentItem(progressInfo, item);
                             progressInfo.SuccessCount++;
                             processedSizeGB += measuredBytes / BytesPerGB;
                             progressInfo.ProcessedSizeGB = processedSizeGB;
@@ -345,6 +351,7 @@ public sealed class BatchExecutionPipeline<TInput>
                             // 归档成功和后处理成功分别统计，避免“归档成功但移动失败”被显示为完全成功。
                             progressInfo.Message = completedMessage;
                             progressInfo.IsError = postProcessFailed;
+                            progressInfo.SubProgressPercent = null;
                             progressInfo.Elapsed = DateTime.Now - progressInfo.StartTime;
                             progress.Report(CloneProgress(progressInfo));
 
@@ -374,9 +381,11 @@ public sealed class BatchExecutionPipeline<TInput>
                         Log(LogLevel.Error, item.BuildFailedLogMessage(result.ErrorMessage));
                         lock (gate)
                         {
+                            BindCurrentItem(progressInfo, item);
                             progressInfo.FailCount++;
                             progressInfo.Message = string.Format(L.ItemFailed, item.DisplayName, result.ErrorMessage);
                             progressInfo.IsError = true;
+                            progressInfo.SubProgressPercent = null;
                             progressInfo.Elapsed = DateTime.Now - progressInfo.StartTime;
                             progress.Report(CloneProgress(progressInfo));
                         }
@@ -489,6 +498,13 @@ public sealed class BatchExecutionPipeline<TInput>
         }
 
         public void Report(OperationProgressInfo value) => _inner.Report(CloneProgress(value));
+    }
+
+    // GPT-6, 2026-12-12：批次共享计数与当前条目分开绑定，完成顺序不同于启动顺序时仍指向真正的来源。
+    private static void BindCurrentItem(OperationProgressInfo progressInfo, PreparedBatchItem item)
+    {
+        progressInfo.CurrentFile = item.DisplayName;
+        progressInfo.CurrentSourcePath = item.CurrentSourcePath;
     }
 
     // GLM-5.3, 2026-11-04：批次 5——并发路径的状态快照克隆：按当前消息与标记原样复制，

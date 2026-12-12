@@ -1,6 +1,6 @@
 # 当前架构
 
-> 状态：**2026-11-05 刷新到 `VERSION 0.7.6`**，依据源码与命令行实测核对。
+> 2026-12-12 更新至 **0.8.41**，依据项目文件和 Windows（视窗系统）实测。
 > 更早的版本号、依赖数字与「裸 RAR 二进制」表述已作废；历史升级快照见
 > [Avalonia 12 与命令行解析器更新](2026-08-06-Avalonia12与命令行解析器更新.md)（仅追溯）。
 > 完整运行链路见 [项目运行机制分析](../docs/20261105-2243-项目运行机制分析-Claude-Opus.md)，
@@ -11,17 +11,17 @@
 | 项 | 当前值 | 核对来源 |
 | --- | --- | --- |
 | 目标框架 | `net11.0` | `BatchCompress.Avalonia.csproj` |
-| 界面框架（Avalonia） | 12.1.5（Avalonia / Desktop / Themes.Fluent / Fonts.Inter 四包一致） | csproj |
+| 界面框架（Avalonia） | 12.1.6（Avalonia / Desktop / Themes.Fluent / Fonts.Inter 四包一致） | csproj |
 | MVVM（模型-视图-视图模型）框架 | CommunityToolkit.Mvvm 8.4.2 | csproj |
-| 日志 | Microsoft.Extensions.Logging / .Console 10.0.14 | csproj |
-| 资源扩展 | System.Resources.Extensions 10.0.14 | csproj |
+| 日志 | Microsoft.Extensions.Logging / .Console 11.0.0 | csproj |
+| 资源扩展 | System.Resources.Extensions 11.0.0 | csproj |
 | DBus 协议库 | Tmds.DBus.Protocol 0.95.2 | csproj |
 | 官方 7-Zip 命令行 `7zz` | 26.05（macOS 通用二进制 / Linux x64 / Linux ARM64 三份） | `tools/7zip/` |
-| 开发机 .NET 开发工具包（SDK） | 10.0.403（用户目录安装，非系统级） | `dotnet --list-sdks` |
-| 版本号唯一来源 | 根目录 `VERSION` = `0.7.6` | csproj / `--version` / `Info.plist` |
+| .NET 开发工具包（SDK） | 11.0.100 | `global.json` |
+| 版本号唯一来源 | 根目录 `VERSION` | csproj / `--version` / `Info.plist` |
 
 刻意不引用 `Avalonia.Diagnostics`（Avalonia 12 无匹配发布包）；命令行解析为项目内自研
-`CommandLineHandler`，不依赖 `System.CommandLine` 预览期 API。回归测试为控制台程序，当前 **59 项**全过。
+`CommandLineHandler`。回归测试为控制台程序。当前验收记录见 [开发进度](../docs/20261212-1926-当前开发进度-GPT-6.md)。
 
 ## 分层
 
@@ -55,7 +55,7 @@ Program.cs（唯一入口，早判定分流）
 | `Core/Interfaces/` | 归档引擎与系统集成边界。 |
 | `Core/Services/` | 编排、路由、命令构建、进程执行、密码兼容、日志、本地化支持、附件配置、结构化输出。 |
 | `Core/Services/Pipeline/` | 通用批量执行管线与压缩/解压适配器，是批次 0-6 重构收敛出的骨架。 |
-| `BatchCompress.Avalonia.Tests/` | 回归测试控制台，**不在 `.sln` 内**，须单独指定 csproj 运行。 |
+| `BatchCompress.Avalonia.Tests/` | 回归测试控制台，随解决方案构建，须单独指定项目运行。 |
 
 ## 命令行入口
 
@@ -90,7 +90,9 @@ DRY-RUN 清单写在标准错误（stderr）；只有真实执行时标准输出
 「大小上限」用闸门令牌只停**未启动**任务（不杀在途引擎），「用户取消」用引擎令牌传播到全部在途任务；
 系统关机只在非取消的正常结束路径触发恰好一次。归档成功与后处理成功分别计数。
 
-外部程序退出码 `0`、`1` 视为成功或非致命警告，其余为失败。`7zz` 没有「创建后自动测试」开关，
+并发进度的批次计数共享，事件来源绑定实际执行条目。解压引擎先写任务专属暂存目录，成功后合并文件，失败或取消时按当前任务的变更恢复。覆盖压缩通过持久记录和输出锁处理异常中断。
+
+退出码 `1` 在压缩时按任务失败处理，解压时按严格模式或警告分类处理。`7zz` 没有「创建后自动测试」开关，
 创建成功后需显式执行 `t` 命令，分卷归档以实际首卷为入口。日志保留归档命令与原始 stdout/stderr，
 **包含明文密码且不脱敏**，属用户明确选择的诊断行为；日志文件权限 0600，多代轮转（第 1 代纯文本、
 第 2 代起 Gzip 压缩），不得作为公开数据处理。
@@ -109,7 +111,7 @@ Windows 与 Linux 使用 Avalonia 原生 `TrayIcon`；macOS 实测不生成状�
 由随 `.app` 打包的 Swift 原生进程 `BatchCompress.StatusBarHelper` 显示「压」字菜单，
 其文案启动时固定，切换界面语言时主程序会结束旧进程并带新文案重启。主进程退出后帮助进程自动结束。
 
-`7zz` 按「显式配置 → 程序目录 `tools/7zip/<平台>/7zz` → 当前工作目录同类路径 → 系统路径」查找并校验架构。
+7-Zip（归档工具）按显式配置、程序目录的工具及平台安装路径查找。Windows 另检查应用管理的用户目录。
 csproj 按目标平台标识（RID，RuntimeIdentifier）把对应目录复制进产物；macOS 打包脚本额外放到
 `.app/Contents/MacOS/tools/7zip/macos/` 固定相对路径，因为访达启动时 `PATH` 不可靠。
 
@@ -120,7 +122,7 @@ csproj 按目标平台标识（RID，RuntimeIdentifier）把对应目录复制�
 `EnclosureConfigService` 按「自定义路径 > 应用目录相邻 `enclosures.txt` > 用户应用数据目录」解析，
 无配置时回退默认模版，IO 失败不阻断启动。
 
-## 维护约束（当前 0.7.6）
+## 维护约束
 
 - 归档进程参数必须逐项写入 `ArgumentList`，不得拼接 Shell 命令字符串；stdout/stderr 必须并行异步读取。
 - 活动源码新增或修改的注释使用中文，并以「模型名, YYYY-MM-DD: 为什么这样改」标注非显而易见逻辑的动机。

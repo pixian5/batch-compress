@@ -12,7 +12,7 @@ using Microsoft.Extensions.Logging;
 namespace BatchCompress.Avalonia.Core.Services.Pipeline;
 
 /// <summary>
-/// 解压条目：携带分卷解析结果与执行期输出目录快照（失败回滚使用）。
+/// 解压条目：携带分卷解析结果；解压输出由每项独立事务管理。
 /// </summary>
 internal sealed class PreparedDecompressionItem : PreparedBatchItem
 {
@@ -24,15 +24,6 @@ internal sealed class PreparedDecompressionItem : PreparedBatchItem
 
     /// <summary>原始 TXT 条目（保留条目密码与列表大小回退）。</summary>
     public required FileEntry Entry { get; init; }
-
-    /// <summary>ExecuteAsync 填充：实际输出目录。</summary>
-    public string OutputDirectory { get; set; } = string.Empty;
-
-    /// <summary>ExecuteAsync 填充：输出目录在解压前是否已存在。</summary>
-    public bool OutputDirectoryExisted { get; set; }
-
-    /// <summary>ExecuteAsync 填充：解压前输出目录内容快照。</summary>
-    public HashSet<string> OutputSnapshot { get; set; } = [];
 
     public override string BuildFailedLogMessage(string? errorMessage) =>
         $"Extraction failed: {DisplayName} - {errorMessage}";
@@ -204,32 +195,34 @@ internal sealed class DecompressionItemAdapter : IBatchItemAdapter<FileEntry>
     {
         var prepared = (PreparedDecompressionItem)item;
 
-        var outputDirectoryExisted = Directory.Exists(
-            string.IsNullOrWhiteSpace(_options.OutputPath)
-                ? Path.GetDirectoryName(Path.GetFullPath(prepared.ArchivePath)) ?? Directory.GetCurrentDirectory()
-                : Path.GetFullPath(_options.OutputPath));
-        var outputDirectory = OutputPathResolver.ResolveAndCreate(_options.OutputPath, prepared.ArchivePath);
-        var outputSnapshot = SnapshotOutputDirectory(outputDirectory);
-
-        prepared.OutputDirectory = outputDirectory;
-        prepared.OutputDirectoryExisted = outputDirectoryExisted;
-        prepared.OutputSnapshot = outputSnapshot;
-
+        var outputDirectory = OutputPathResolver.Resolve(_options.OutputPath, prepared.ArchivePath);
+        using var transaction = new ExtractionOutputTransaction(
+            outputDirectory, message => Log(LogLevel.Warning, message), message => Log(LogLevel.Debug, message));
+        ArchiveResult? result = null;
         try
         {
-            // 调用归档引擎执行解压。
-            var result = await _archiveEngine.ExtractAsync(
-                prepared.ArchivePath, outputDirectory, prepared.Options, cancellationToken);
-            if (!result.Success)
+            // GPT-6, 2026-12-12：引擎失败/取消只影响私有暂存目录，绝不扫描并清理共享输出。
+            result = await _archiveEngine.ExtractAsync(
+                prepared.ArchivePath, transaction.StagingDirectory, prepared.Options, cancellationToken);
+            if (result.Success)
             {
-                OnExecutionFailed(prepared);
+                await transaction.CommitAsync(prepared.Options.ExistingFileMode,
+                    result.RenameConflictingExtractedFiles, cancellationToken);
             }
             return result;
         }
-        catch (Exception)
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
-            OnExecutionFailed(prepared);
             throw;
+        }
+        catch (Exception ex)
+        {
+            return (result ?? new ArchiveResult()) with
+            {
+                Success = false,
+                ExitCode = -5,
+                ErrorMessage = $"解压或提交结果失败：{ex.Message}"
+            };
         }
     }
 
@@ -271,83 +264,6 @@ internal sealed class DecompressionItemAdapter : IBatchItemAdapter<FileEntry>
 
     public void OnExecutionFailed(PreparedBatchItem item)
     {
-        var prepared = (PreparedDecompressionItem)item;
-        CleanupFailedExtractionOutput(
-            prepared.OutputDirectory,
-            prepared.OutputSnapshot,
-            prepared.OutputDirectoryExisted);
-    }
-
-    private static HashSet<string> SnapshotOutputDirectory(string outputDirectory)
-    {
-        // Gemini 4 Neon, 2026-11-26: macOS APFS / Windows NTFS 默认大小写不敏感，
-        // 若输出目录已有 readme.txt 而失败归档写出 Readme.txt，Ordinal 比较会误判为新增文件并在回滚时删掉原文件；
-        // 复用 FileSystemPathIdentity.GetComparer 与预检保持统一口径。
-        var snapshot = new HashSet<string>(FileSystemPathIdentity.GetComparer(outputDirectory));
-        if (!Directory.Exists(outputDirectory))
-        {
-            return snapshot;
-        }
-
-        foreach (var path in Directory.EnumerateFileSystemEntries(outputDirectory, "*", SearchOption.AllDirectories))
-        {
-            snapshot.Add(Path.GetRelativePath(outputDirectory, path));
-        }
-
-        return snapshot;
-    }
-
-    // 解压失败时回滚引擎已经写出的新文件，避免缺卷或密码错误留下看似成功的残片。
-    private void CleanupFailedExtractionOutput(
-        string outputDirectory,
-        IReadOnlySet<string> outputSnapshot,
-        bool outputDirectoryExisted)
-    {
-        if (!Directory.Exists(outputDirectory))
-        {
-            return;
-        }
-
-        try
-        {
-            var currentEntries = Directory
-                .EnumerateFileSystemEntries(outputDirectory, "*", SearchOption.AllDirectories)
-                .Select(path => new
-                {
-                    FullPath = path,
-                    RelativePath = Path.GetRelativePath(outputDirectory, path)
-                })
-                .Where(entry => !outputSnapshot.Contains(entry.RelativePath))
-                .OrderByDescending(entry => entry.RelativePath.Length)
-                .ToArray();
-
-            foreach (var entry in currentEntries)
-            {
-                try
-                {
-                    if (File.Exists(entry.FullPath))
-                    {
-                        File.Delete(entry.FullPath);
-                    }
-                    else if (Directory.Exists(entry.FullPath))
-                    {
-                        Directory.Delete(entry.FullPath, recursive: false);
-                    }
-                }
-                catch (Exception ex)
-                {
-                    Log(LogLevel.Warning, $"清理解压失败残留失败：{entry.FullPath}：{ex.Message}");
-                }
-            }
-
-            if (!outputDirectoryExisted && !Directory.EnumerateFileSystemEntries(outputDirectory).Any())
-            {
-                Directory.Delete(outputDirectory, recursive: false);
-            }
-        }
-        catch (Exception ex)
-        {
-            Log(LogLevel.Warning, $"清理解压失败残留失败：{outputDirectory}：{ex.Message}");
-        }
+        // ExecuteAsync 的事务已完成提交/回滚与暂存清理，重复失败回调无需文件系统副作用。
     }
 }
