@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Reflection.PortableExecutable;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Threading;
@@ -26,6 +27,8 @@ public class RarArchiveEngine : IArchiveEngine
 
     public async Task<bool> IsAvailableAsync(CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (File.Exists(_rarExecutablePath)) return true;
         _rarExecutablePath = await FindRarExecutableAsync(cancellationToken).ConfigureAwait(false);
         return !string.IsNullOrEmpty(_rarExecutablePath);
     }
@@ -42,11 +45,12 @@ public class RarArchiveEngine : IArchiveEngine
         Debug.WriteLine($"[RAR] 程序目录={AppContext.BaseDirectory}");
         Debug.WriteLine($"[RAR] 候选路径({candidates.Count}): {string.Join(" | ", candidates)}");
 
+        var seen = new HashSet<string>(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
         foreach (var candidate in candidates)
         {
             cancellationToken.ThrowIfCancellationRequested();
             var normalized = NormalizeCandidate(candidate);
-            if (string.IsNullOrWhiteSpace(normalized))
+            if (string.IsNullOrWhiteSpace(normalized) || !seen.Add(normalized))
             {
                 continue;
             }
@@ -112,7 +116,6 @@ public class RarArchiveEngine : IArchiveEngine
         // 1) 程序运行目录下的 tools/WinRAR 目录（优先使用）
         var toolsWinrarDir = Path.Combine(AppContext.BaseDirectory, "tools", "WinRAR");
         yield return Path.Combine(toolsWinrarDir, "Rar.exe");
-        yield return Path.Combine(toolsWinrarDir, "WinRAR.exe");
 
         // 2) 注册表 App Paths（HKLM/HKCU）
         foreach (var p in EnumerateAppPathsFromRegistry("rar.exe"))
@@ -121,19 +124,17 @@ public class RarArchiveEngine : IArchiveEngine
         }
         foreach (var p in EnumerateAppPathsFromRegistry("winrar.exe"))
         {
+            // 注册表中的图形程序仅用于定位其同目录的 Rar.exe。
             yield return p;
         }
 
         // 3) 默认安装目录
         yield return @"C:\Program Files\WinRAR\rar.exe";
-        yield return @"C:\Program Files\WinRAR\winrar.exe";
         yield return @"C:\Program Files (x86)\WinRAR\rar.exe";
-        yield return @"C:\Program Files (x86)\WinRAR\winrar.exe";
         
         // 4) 程序运行目录下的 winrar 目录（向后兼容，最后使用）
         var winrarDir = Path.Combine(AppContext.BaseDirectory, "winrar");
         yield return Path.Combine(winrarDir, "rar.exe");
-        yield return Path.Combine(winrarDir, "winrar.exe");
     }
 
     private IEnumerable<string> EnumerateAppPathsFromRegistry(string exeName)
@@ -280,7 +281,7 @@ public class RarArchiveEngine : IArchiveEngine
         return Path.Combine(home, path.Substring(2));
     }
 
-    private static string? NormalizeCandidate(string candidate)
+    internal static string? NormalizeCandidate(string candidate)
     {
         if (string.IsNullOrWhiteSpace(candidate))
         {
@@ -292,10 +293,15 @@ public class RarArchiveEngine : IArchiveEngine
         {
             trimmed = trimmed.Substring(1, trimmed.Length - 2);
         }
+        // GPT-6, 2026-12-12：图形版 WinRAR.exe 收到 -? 会弹窗，其路径只作安装位置提示。
+        if (OperatingSystem.IsWindows() &&
+            Path.GetFileName(trimmed).Equals("WinRAR.exe", StringComparison.OrdinalIgnoreCase))
+            return Path.Combine(Path.GetDirectoryName(trimmed) ?? string.Empty, "Rar.exe");
+
         return trimmed;
     }
 
-    private static async Task<(bool IsValid, string Message)> TryValidateRarExecutableAsync(
+    internal static async Task<(bool IsValid, string Message)> TryValidateRarExecutableAsync(
         string path,
         CancellationToken cancellationToken)
     {
@@ -318,6 +324,10 @@ public class RarArchiveEngine : IArchiveEngine
                 {
                     return (false, "非 exe 文件");
                 }
+                using var stream = File.OpenRead(path);
+                using var executable = new PEReader(stream);
+                if (executable.PEHeaders.PEHeader?.Subsystem != Subsystem.WindowsCui)
+                    return (false, "不是 Windows 命令行程序，已跳过启动");
             }
             else
             {
@@ -335,8 +345,8 @@ public class RarArchiveEngine : IArchiveEngine
                 }
             }
 
-            // 运行校验：rar -?，2 秒
-            var result = await ExecuteCommandCaptureAllAsync(path, ["-?"], timeoutMs: 2000, cancellationToken).ConfigureAwait(false);
+            // 探测时忽略本地 RAR 配置，不可让图形程序或配置影响后台校验。
+            var result = await ExecuteCommandCaptureAllAsync(path, ["-cfg-", "-?"], timeoutMs: 2000, cancellationToken).ConfigureAwait(false);
             if (!result.Started)
             {
                 return (false, "无法启动进程");
@@ -358,8 +368,12 @@ public class RarArchiveEngine : IArchiveEngine
                 return (false, "运行校验无输出");
             }
 
-            var lower = output.ToLowerInvariant();
-            bool ok = lower.Contains("rar") || lower.Contains("winrar") || lower.Contains("copyright") || lower.Contains("usage");
+            var ok = output.Split('\n').Any(line =>
+            {
+                var banner = line.AsSpan().TrimStart();
+                return banner.StartsWith("RAR ", StringComparison.OrdinalIgnoreCase) &&
+                    banner.Length > 4 && char.IsAsciiDigit(banner[4]);
+            });
             if (!ok)
             {
                 return (false, "运行校验输出不匹配");
@@ -493,11 +507,7 @@ public class RarArchiveEngine : IArchiveEngine
     /// </summary>
     private async Task<bool> EnsureRarExecutableAvailableAsync(CancellationToken cancellationToken)
     {
-        if (string.IsNullOrEmpty(_rarExecutablePath))
-        {
-            return await IsAvailableAsync(cancellationToken).ConfigureAwait(false);
-        }
-        return true;
+        return await IsAvailableAsync(cancellationToken).ConfigureAwait(false);
     }
     
     // Antigravity, 2026-11-08：批次 15（P2-10）——针对 Linux ARM64（自带 RAR 仅针对 Linux x64 提供）
@@ -510,7 +520,9 @@ public class RarArchiveEngine : IArchiveEngine
             return "RAR executable not found on Linux ARM64 (bundled RAR binary is provided for Linux x64 only). Please install system rar or use 7z/zip format.";
         }
 
-        return "RAR executable not found. Please install WinRAR or RAR.";
+        return OperatingSystem.IsWindows()
+            ? "RAR console executable (Rar.exe) not found. Install WinRAR or set BATCHCOMPRESS_RAR_PATH to Rar.exe."
+            : "RAR executable not found. Please install the RAR command-line tool.";
     }
 
     public async Task<ArchiveResult> CompressAsync(string input, string output, ArchiveOptions options, CancellationToken cancellationToken = default)

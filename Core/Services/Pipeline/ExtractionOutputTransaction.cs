@@ -19,17 +19,21 @@ internal sealed class ExtractionOutputTransaction : IDisposable
     private readonly string _workspaceDirectory;
     private readonly Action<string> _warn;
     private readonly Action<string>? _trace;
+    private readonly string _registryDirectory;
     private readonly List<Replacement> _replacements = new();
     private readonly List<string> _createdDirectories = new();
     private bool _preserveWorkspace;
+    private ExtractionRecoveryJournal? _journal;
 
     public string StagingDirectory { get; }
 
-    public ExtractionOutputTransaction(string outputDirectory, Action<string> warn, Action<string>? trace = null)
+    public ExtractionOutputTransaction(string outputDirectory, Action<string> warn, Action<string>? trace = null,
+        string? registryDirectory = null)
     {
-        _outputDirectory = Path.GetFullPath(outputDirectory);
+        _outputDirectory = Path.TrimEndingDirectorySeparator(FileSystemPathIdentity.ResolveBestEffort(outputDirectory));
         _warn = warn;
         _trace = trace;
+        _registryDirectory = registryDirectory ?? ExtractionRecoveryJournal.DefaultRegistryDirectory();
         // 暂存目录放在目标卷的最近既有父目录，既不提前创建最终输出，也避免跨卷移动。
         var parent = _outputDirectory;
         while (!Directory.Exists(parent))
@@ -38,7 +42,9 @@ internal sealed class ExtractionOutputTransaction : IDisposable
                 ?? throw new DirectoryNotFoundException(outputDirectory);
         }
 
-        _workspaceDirectory = Path.Combine(parent, $".batchcompress-extract-{Guid.NewGuid():N}");
+        _workspaceDirectory = Path.Combine(parent, ExtractionRecoveryJournal.WorkspacePrefix + Guid.NewGuid().ToString("N"));
+        if (!OperatingSystem.IsWindows())
+            Directory.CreateDirectory(_workspaceDirectory, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
         StagingDirectory = Path.Combine(_workspaceDirectory, "files");
         Directory.CreateDirectory(StagingDirectory);
         _trace?.Invoke($"已创建解压暂存目录：{StagingDirectory}；最终输出：{_outputDirectory}");
@@ -52,12 +58,41 @@ internal sealed class ExtractionOutputTransaction : IDisposable
         await CommitGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
+            using var lease = ExtractionRecoveryJournal.Lock(cancellationToken);
+            try
+            {
+                RecoverPending(cancellationToken);
+                CommitWithJournal(mode, renameConflicts, cancellationToken);
+            }
+            finally
+            {
+                lease.ReleaseMutex();
+            }
+        }
+        finally
+        {
+            CommitGate.Release();
+        }
+    }
+
+    private void CommitWithJournal(ExistingFileMode mode, bool renameConflicts, CancellationToken cancellationToken)
+    {
+        var journal = new ExtractionRecoveryJournal(_workspaceDirectory, _outputDirectory);
+        _journal = journal;
+        string? registration = null;
+        // 带记录的目录仅在持有提交锁时清理。失败时留给下次恢复。
+        _preserveWorkspace = true;
+        var finished = false;
+        try
+        {
+            registration = ExtractionRecoveryJournal.Register(_registryDirectory, _workspaceDirectory, _outputDirectory);
             _trace?.Invoke($"开始提交解压输出：{_outputDirectory}；已有文件策略：{mode}；冲突重命名：{renameConflicts}");
             cancellationToken.ThrowIfCancellationRequested();
             EnsureDirectory(_outputDirectory);
             MergeDirectory(StagingDirectory, _outputDirectory, mode, renameConflicts, cancellationToken);
             cancellationToken.ThrowIfCancellationRequested();
-            _trace?.Invoke($"解压输出提交成功：{_outputDirectory}；文件变更：{_replacements.Count}；新增目录：{_createdDirectories.Count}");
+            journal.MarkCommitted();
+            finished = true;
         }
         catch (Exception commitError)
         {
@@ -66,18 +101,21 @@ internal sealed class ExtractionOutputTransaction : IDisposable
             if (rollbackErrors.Count > 0)
             {
                 // 恢复失败时保留备份；Dispose 绝不能再把唯一旧副本一起清掉。
-                _preserveWorkspace = true;
                 throw new IOException(
                     $"提交解压结果失败，部分备份保留在 {_workspaceDirectory}",
                     new AggregateException(new[] { commitError }.Concat(rollbackErrors)));
             }
 
+            finished = true;
             throw;
         }
         finally
         {
-            CommitGate.Release();
+            _journal = null;
+            journal.Dispose();
+            if (finished || registration is null) CleanupWorkspace(_workspaceDirectory, _warn, registration);
         }
+        _trace?.Invoke($"解压输出提交成功：{_outputDirectory}，文件变更：{_replacements.Count}，新增目录：{_createdDirectories.Count}");
     }
 
     private void MergeDirectory(
@@ -134,8 +172,9 @@ internal sealed class ExtractionOutputTransaction : IDisposable
                 throw new IOException($"解压目标与已有目录冲突：{target}");
             }
 
-            var replacement = new Replacement(target,
+            var replacement = new Replacement(source, target,
                 targetExists ? Path.Combine(_workspaceDirectory, $"backup-{_replacements.Count}") : null);
+            _journal!.Append(new ExtractionRecoveryJournal.Entry("move", target, source, replacement.BackupPath));
             _replacements.Add(replacement);
             if (replacement.BackupPath is not null)
             {
@@ -161,8 +200,87 @@ internal sealed class ExtractionOutputTransaction : IDisposable
 
         var parent = Path.GetDirectoryName(directory);
         if (parent is not null) EnsureDirectory(parent);
+        _journal!.Append(new ExtractionRecoveryJournal.Entry("mkdir", directory));
         Directory.CreateDirectory(directory);
         _createdDirectories.Add(directory);
+    }
+
+    private void RecoverPending(CancellationToken cancellationToken)
+    {
+        foreach (var pending in ExtractionRecoveryJournal.Find(_registryDirectory, _outputDirectory))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            ValidatePending(pending);
+            if (!pending.Committed)
+            {
+                _warn($"发现未完成的解压提交，正在恢复：{pending.Workspace}");
+                foreach (var entry in pending.Entries.Reverse())
+                {
+                    if (entry.Kind == "move")
+                        ReverseMove(entry.Source!, entry.Target!, entry.Backup);
+                    else
+                        RemoveEmptyDirectory(entry.Target!);
+                }
+            }
+            CleanupWorkspace(pending.Workspace, _warn, pending.Reference, requireRetirement: true);
+            _trace?.Invoke($"解压提交恢复完成：{pending.Workspace}");
+        }
+    }
+
+    private void ValidatePending(ExtractionRecoveryJournal.Pending pending)
+    {
+        var staging = Path.Combine(pending.Workspace, "files");
+        var parent = Path.GetDirectoryName(pending.Workspace)!;
+        foreach (var entry in pending.Entries)
+        {
+            var target = entry.Target;
+            if (entry.Kind == "mkdir" && IsRecoveryPath(target, parent) &&
+                (FileSystemPathIdentity.IsSameOrDescendant(target!, pending.Output, parent) ||
+                 FileSystemPathIdentity.IsSameOrDescendant(pending.Output, target!, parent)))
+                continue;
+
+            if (entry.Kind == "move" && IsRecoveryPath(target, pending.Output) &&
+                IsRecoveryPath(entry.Source, staging) &&
+                (entry.Backup is null || IsRecoveryPath(entry.Backup, pending.Workspace) &&
+                 Path.GetDirectoryName(entry.Backup) == pending.Workspace &&
+                 Path.GetFileName(entry.Backup).StartsWith("backup-", StringComparison.Ordinal)) &&
+                !FileSystemPathIdentity.IsSameOrDescendant(target!, pending.Workspace, parent))
+                continue;
+
+            throw new IOException($"解压恢复记录包含无效路径，已保留暂存目录：{pending.Workspace}");
+        }
+    }
+
+    private static bool IsRecoveryPath(string? path, string root)
+    {
+        if (path is null || !Path.IsPathFullyQualified(path) || Path.GetFullPath(path) != path ||
+            !FileSystemPathIdentity.IsStrictDescendant(path, root, root))
+            return false;
+
+        // 文件本身可以是链接，但恢复不能经由链接目录操作目标卷以外的位置。
+        var parent = Path.GetDirectoryName(path)!;
+        return FileSystemPathIdentity.GetComparer(root).Equals(
+            FileSystemPathIdentity.ResolveBestEffort(parent), parent);
+    }
+
+    private static void ReverseMove(string source, string target, string? backup)
+    {
+        var sourceExists = TryGetAttributes(source, out _);
+        if (backup is null)
+        {
+            if (!sourceExists && TryGetAttributes(target, out _)) MoveEntry(target, source);
+            return;
+        }
+
+        if (!TryGetAttributes(backup, out _))
+        {
+            if (sourceExists && TryGetAttributes(target, out _)) return;
+            throw new IOException($"无法确认旧文件的位置：{target}，请检查备份：{backup}");
+        }
+
+        if (!sourceExists && TryGetAttributes(target, out _)) MoveEntry(target, source);
+        // 源仍在暂存区而目标被占用时，不覆盖目标或旧备份。
+        MoveEntry(backup, target);
     }
 
     private List<Exception> Rollback()
@@ -174,7 +292,7 @@ internal sealed class ExtractionOutputTransaction : IDisposable
             {
                 if (replacement.OutputMoved)
                 {
-                    DeleteEntry(replacement.TargetPath);
+                    MoveEntry(replacement.TargetPath, replacement.SourcePath);
                 }
                 if (replacement.BackupMoved)
                 {
@@ -191,15 +309,11 @@ internal sealed class ExtractionOutputTransaction : IDisposable
         {
             try
             {
-                Directory.Delete(directory, recursive: false);
+                RemoveEmptyDirectory(directory);
             }
-            catch (IOException)
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
-                // 只删除本次创建的空目录；外部新增内容必须保留。
-            }
-            catch (UnauthorizedAccessException ex)
-            {
-                _warn($"无法清理解压目录 {directory}：{ex.Message}");
+                errors.Add(ex);
             }
         }
         _trace?.Invoke($"解压提交回滚结束：{_outputDirectory}；恢复错误：{errors.Count}");
@@ -239,30 +353,46 @@ internal sealed class ExtractionOutputTransaction : IDisposable
             File.Move(source, target);
     }
 
-    private static void DeleteEntry(string path)
+    private static void RemoveEmptyDirectory(string path)
     {
         if (!TryGetAttributes(path, out var attributes)) return;
-        if (attributes.HasFlag(FileAttributes.Directory))
+        if (attributes.HasFlag(FileAttributes.Directory) && !attributes.HasFlag(FileAttributes.ReparsePoint) &&
+            !Directory.EnumerateFileSystemEntries(path).Any())
             Directory.Delete(path, recursive: false);
-        else
-            File.Delete(path);
     }
 
     public void Dispose()
     {
         if (_preserveWorkspace) return;
+        CleanupWorkspace(_workspaceDirectory, _warn);
+    }
+
+    private static void CleanupWorkspace(string workspace, Action<string> warn, string? reference = null,
+        bool requireRetirement = false)
+    {
+        var retired = workspace + ".cleanup";
         try
         {
-            Directory.Delete(_workspaceDirectory, recursive: true);
+            // 先将已完成的目录移出恢复扫描，防止删除途中退出后再次回放。
+            if (Directory.Exists(workspace)) Directory.Move(workspace, retired);
+            if (reference is not null) File.Delete(reference);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            _warn($"清理解压暂存目录失败：{_workspaceDirectory}：{ex.Message}");
+            if (requireRetirement) throw;
+            warn($"清理解压暂存目录失败：{workspace}：{ex.Message}");
+            return;
+        }
+        try { if (Directory.Exists(retired)) Directory.Delete(retired, recursive: true); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            warn($"清理已结束的解压暂存目录失败：{retired}：{ex.Message}");
         }
     }
 
-    private sealed class Replacement(string targetPath, string? backupPath)
+    private sealed class Replacement(string sourcePath, string targetPath, string? backupPath)
     {
+        public string SourcePath { get; } = sourcePath;
         public string TargetPath { get; } = targetPath;
         public string? BackupPath { get; } = backupPath;
         public bool BackupMoved { get; set; }

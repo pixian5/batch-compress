@@ -14,8 +14,11 @@ using BatchCompress.Avalonia.Localization;
 // 不依赖 UI，因此可在 macOS、Windows 和 Linux 一致运行。
 internal static partial class Program
 {
-    private static async Task<int> Main()
+    private static async Task<int> Main(string[] args)
     {
+        if (args is ["--exercise-extraction-interruption", var fixture, var phase])
+            return InterruptExtractionFixture(fixture, phase);
+
         var tests = new (string Name, Func<Task> Run)[]
         {
             ("格式参数", TestFormatArguments),
@@ -186,7 +189,9 @@ internal static partial class Program
             ("覆盖解压原内容与提交回滚", TestExtractionPreservesOverwrittenContentAndCommitRollback),
             ("解压提交既有文件策略", TestExtractionCommitExistingFilePolicies),
             ("覆盖归档中断事务恢复", TestInterruptedArchiveReplacementRecovery),
-            ("本机归档事务真实往返", TestNativeArchiveTransactions)
+            ("本机归档事务真实往返", TestNativeArchiveTransactions),
+            ("解压提交中断后的磁盘恢复", TestInterruptedExtractionRecovery),
+            ("Windows RAR 探测不启动图形程序", TestRarConsoleOnlyDiscovery)
         };
 
         // GLM-5.3, 2026-11-03：跑完全部测试后统一输出失败汇总，CI 中一次可见所有失败项；
