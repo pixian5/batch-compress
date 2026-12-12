@@ -40,6 +40,7 @@ internal sealed class DecompressionItemAdapter : IBatchItemAdapter<FileEntry>
     private readonly IArchiveEngine _archiveEngine;
     private readonly BatchOperationOptions _options;
     private readonly ILogger? _logger;
+    private readonly ProtectedArchiveInputs? _protectedInputs;
     private readonly HashSet<string> _processedArchives = new(VolumeAwarePathComparer.Instance);
 
     // 报告给界面与命令行的逐项状态消息跟随当前界面语言。
@@ -48,11 +49,13 @@ internal sealed class DecompressionItemAdapter : IBatchItemAdapter<FileEntry>
     public DecompressionItemAdapter(
         IArchiveEngine archiveEngine,
         BatchOperationOptions options,
-        ILogger? logger = null)
+        ILogger? logger = null,
+        ProtectedArchiveInputs? protectedInputs = null)
     {
         _archiveEngine = archiveEngine;
         _options = options;
         _logger = logger;
+        _protectedInputs = protectedInputs;
     }
 
     private void Log(LogLevel level, string message)
@@ -200,7 +203,8 @@ internal sealed class DecompressionItemAdapter : IBatchItemAdapter<FileEntry>
         {
             var outputDirectory = OutputPathResolver.Resolve(_options.OutputPath, prepared.ArchivePath);
             using var transaction = new ExtractionOutputTransaction(
-                outputDirectory, message => Log(LogLevel.Warning, message), message => Log(LogLevel.Debug, message));
+                outputDirectory, message => Log(LogLevel.Warning, message), message => Log(LogLevel.Debug, message),
+                protectedInputs: _protectedInputs);
             // GPT-6, 2026-12-12：引擎失败/取消只影响私有暂存目录，绝不扫描并清理共享输出。
             result = await _archiveEngine.ExtractAsync(
                 prepared.ArchivePath, transaction.StagingDirectory, prepared.Options, cancellationToken);

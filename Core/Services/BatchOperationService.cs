@@ -476,8 +476,10 @@ public class BatchOperationService
         Log(LogLevel.Information, $"Starting batch decompression of {archives.Count} archives");
         Log(LogLevel.Information, $"Output path: {options.OutputPath}");
 
+        var protectedInputs = await Task.Run(
+            () => ProtectedArchiveInputs.Collect(archives, cancellationToken), cancellationToken).ConfigureAwait(false);
         var pipeline = new BatchExecutionPipeline<FileEntry>(
-            new DecompressionItemAdapter(_archiveEngine, options, _logger),
+            new DecompressionItemAdapter(_archiveEngine, options, _logger, protectedInputs),
             _postProcessService,
             _systemIntegration,
             _logger);

@@ -29,7 +29,7 @@ public static class WinRarCommandBuilder
 
         // GPT-5, 2026-08-06：WinRAR 后端只处理 RAR，ZIP 已交给官方 7zz。
         var format = NormalizeArchiveFormat(options.ArchiveFormat);
-        var arguments = new List<string> { "a", "-ep1", "-IBCK", "-SCf" };
+        var arguments = new List<string> { "a", "-ep1", "-IBCK", "-SCf", "-scfr" };
 
         AddExistingFileMode(arguments, options.ExistingFileMode);
         AddPassword(arguments, options.Password);
@@ -100,7 +100,7 @@ public static class WinRarCommandBuilder
         ArgumentException.ThrowIfNullOrWhiteSpace(outputDirectory);
         ArgumentNullException.ThrowIfNull(options);
 
-        var arguments = new List<string> { "x", "-IBCK" };
+        var arguments = new List<string> { "x", "-IBCK", "-scfr" };
         AddExistingFileMode(arguments, options.ExistingFileMode);
         AddPassword(arguments, options.Password);
         arguments.Add(archivePath);

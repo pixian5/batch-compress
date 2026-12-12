@@ -29,6 +29,8 @@ if [[ -z "$app_version" ]]; then
 fi
 
 dist_dir="${BATCHCOMPRESS_DIST_DIR:-$repo_root/.artifacts/dist}"
+mkdir -p "$dist_dir"
+dist_dir="$(cd "$dist_dir" && pwd)"
 publish_dir="$repo_root/.artifacts/windows-publish"
 zip_path="$dist_dir/BatchCompress.Avalonia_${app_version}_win-x64.zip"
 
@@ -47,7 +49,8 @@ mkdir -p "$dist_dir/stage/BatchCompress.Avalonia"
 cp "$publish_dir/BatchCompress.Avalonia.exe" "$dist_dir/stage/BatchCompress.Avalonia/"
 cp "$repo_root/LICENSE" "$dist_dir/stage/BatchCompress.Avalonia/"
 rm -f "$zip_path"
-(cd "$dist_dir/stage" && zip -r -q "${zip_path##*/}" "BatchCompress.Avalonia")
+# GPT-6, 2026-12-12：归档写到最终绝对路径，清理暂存目录后仍保留产物。
+(cd "$dist_dir/stage" && zip -r -q "$zip_path" "BatchCompress.Avalonia")
 rm -rf "$dist_dir/stage" "$publish_dir"
 if [[ ! -f "$zip_path" ]]; then
   echo "zip packaging failed: $zip_path" >&2

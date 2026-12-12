@@ -54,6 +54,8 @@ Avalonia 用 PNG，访达用 ICNS。先用 `sips` 把 ICO 转 PNG，生成各尺
 三平台另有 `package-linux.sh` / `package-windows.sh` / `package-all.sh`；其中 `package-linux.sh` 从 `0.8.40` 起支持 `--arch x64|arm64`（`x64` 携带完整 11 文件的 `tools/rarLinux` 与 `linux-x64/7zz`；`arm64` 仅携带随仓 `tools/7zip/linux-arm64/7zz`），`package-all.sh --check` 同时校验三平台与 `linux-arm64`；
 `.github/workflows/release.yml` 在推送 `v*` 标签时触发三平台发布（按项目定位保留为历史资产）。
 
+0.8.43 实测发现 Windows 脚本在暂存目录打包时传入 basename（文件名）会把归档写到待删除目录。最终路径应先转为绝对路径，再实际执行打包、删除暂存、确认产物、解包查询版本及归档往返。`--check` 只确认工具就绪，无法发现这种路径错误。Windows 脚本固定 LF（换行符），以 Linux 交叉发布后在 Windows 宿主验收。详见 [三份最终包验收](../docs/20261213-0110-批次输入保护与跨平台验收-GPT-6.md)。用户 MacBook 验收目前明确暂缓。
+
 ---
 
 **历史来源（仅追溯）**：

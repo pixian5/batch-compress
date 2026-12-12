@@ -62,7 +62,10 @@ public sealed class ArchiveProcessRunner
                 UseShellExecute = false,
                 CreateNoWindow = true,
                 RedirectStandardOutput = true,
-                RedirectStandardError = true
+                RedirectStandardError = true,
+                // GPT-6, 2026-12-12：命令构建器要求归档工具输出 UTF-8，防止中文系统错误被错误解码。
+                StandardOutputEncoding = Encoding.UTF8,
+                StandardErrorEncoding = Encoding.UTF8
             }
         };
 

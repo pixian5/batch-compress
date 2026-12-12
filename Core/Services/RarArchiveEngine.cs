@@ -346,7 +346,7 @@ public class RarArchiveEngine : IArchiveEngine
             }
 
             // 探测时忽略本地 RAR 配置，不可让图形程序或配置影响后台校验。
-            var result = await ExecuteCommandCaptureAllAsync(path, ["-cfg-", "-?"], timeoutMs: 2000, cancellationToken).ConfigureAwait(false);
+            var result = await ExecuteCommandCaptureAllAsync(path, ["-cfg-", "-scfr", "-?"], timeoutMs: 2000, cancellationToken).ConfigureAwait(false);
             if (!result.Started)
             {
                 return (false, "无法启动进程");

@@ -31,6 +31,7 @@ public static class SevenZipCommandBuilder
         {
             "a",
             "-bsp1",
+            "-sccUTF-8",
             $"-t{definition.ToolFormat}",
             $"-mx={MapCompressionLevel(options.CompressionLevel)}"
         };
@@ -79,7 +80,7 @@ public static class SevenZipCommandBuilder
         ArgumentException.ThrowIfNullOrWhiteSpace(outputDirectory);
         ArgumentNullException.ThrowIfNull(options);
 
-        var arguments = new List<string> { "x", "-bsp1" };
+        var arguments = new List<string> { "x", "-bsp1", "-sccUTF-8" };
         arguments.Add(options.ExistingFileMode switch
         {
             ExistingFileMode.Skip => "-aos",
@@ -96,7 +97,7 @@ public static class SevenZipCommandBuilder
     public static IReadOnlyList<string> BuildTestArguments(string archivePath, string? password)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(archivePath);
-        var arguments = new List<string> { "t", "-bsp1" };
+        var arguments = new List<string> { "t", "-bsp1", "-sccUTF-8" };
         AddPassword(arguments, password, encryptFileNames: false);
         arguments.Add(archivePath);
         return arguments;

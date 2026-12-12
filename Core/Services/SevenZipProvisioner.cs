@@ -143,11 +143,13 @@ public static class SevenZipProvisioner
     private static SevenZipProvisionResult Failure(string message) =>
         new(false, false, null, message);
 
-    private static async Task<SevenZipProvisionResult> TryInstallAsync(
+    internal static async Task<SevenZipProvisionResult> TryInstallAsync(
         SevenZipAsset asset,
         IProgress<string>? progress,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        string? installDirectory = null)
     {
+        var targetDirectory = installDirectory ?? InstallDirectory;
         var extension = Path.GetExtension(asset.Name);
         var temporaryFile = Path.Combine(
             Path.GetTempPath(),
@@ -156,7 +158,17 @@ public static class SevenZipProvisioner
         try
         {
             progress?.Report($"Downloading official 7-Zip package: {asset.Name}");
-            await DownloadAsync(asset.Url, temporaryFile, progress, cancellationToken).ConfigureAwait(false);
+            try
+            {
+                await DownloadAsync(asset.Url, temporaryFile, progress, cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (!cancellationToken.IsCancellationRequested &&
+                (ex is HttpRequestException or TaskCanceledException) && TryGetOfficialMirror(asset, out _))
+            {
+                TryGetOfficialMirror(asset, out var mirror);
+                progress?.Report($"Official GitHub download failed; retrying the same package from 7-zip.org: {asset.Name}");
+                await DownloadAsync(mirror!, temporaryFile, progress, cancellationToken).ConfigureAwait(false);
+            }
 
             if (!string.IsNullOrWhiteSpace(asset.Sha256))
             {
@@ -172,15 +184,15 @@ public static class SevenZipProvisioner
             }
 
             // 上一次失败可能留下半成品，安装前清空自有目录，避免误把旧文件当成新安装。
-            TryClearInstallDirectory();
+            TryClearInstallDirectory(targetDirectory);
 
-            var extracted = await ExtractAsync(temporaryFile, cancellationToken).ConfigureAwait(false);
+            var extracted = await ExtractAsync(temporaryFile, targetDirectory, cancellationToken).ConfigureAwait(false);
             if (!extracted)
             {
                 return Failure($"Could not extract {asset.Name}.");
             }
 
-            var installed = NormalizeInstallLayout();
+            var installed = NormalizeInstallLayout(targetDirectory);
             if (installed == null)
             {
                 return Failure($"{asset.Name} did not contain 7z.exe and 7z.dll.");
@@ -200,14 +212,26 @@ public static class SevenZipProvisioner
         }
     }
 
-    private static async Task<bool> ExtractAsync(string packagePath, CancellationToken cancellationToken)
+    internal static bool TryGetOfficialMirror(SevenZipAsset asset, out string? url)
+    {
+        url = null;
+        if (!Regex.IsMatch(asset.Name, @"^7z\d+-x64\.(msi|exe)$", RegexOptions.IgnoreCase) ||
+            !Uri.TryCreate(asset.Url, UriKind.Absolute, out var source) || source.Scheme != "https" ||
+            source.Host != "github.com" ||
+            !source.AbsolutePath.StartsWith("/ip7z/7zip/releases/download/", StringComparison.Ordinal))
+            return false;
+        url = "https://www.7-zip.org/a/" + asset.Name;
+        return true;
+    }
+
+    private static async Task<bool> ExtractAsync(string packagePath, string targetDirectory, CancellationToken cancellationToken)
     {
         if (packagePath.EndsWith(".msi", StringComparison.OrdinalIgnoreCase))
         {
             // 管理式安装只把文件展开到目标目录，不注册组件、不写系统位置，普通用户即可执行。
             var exitCode = await RunProcessAsync(
                 "msiexec",
-                ["/a", packagePath, "/qn", $"TARGETDIR={InstallDirectory}"],
+                ["/a", packagePath, "/qn", $"TARGETDIR={targetDirectory}"],
                 cancellationToken).ConfigureAwait(false);
             if (exitCode == 0)
             {
@@ -223,7 +247,7 @@ public static class SevenZipProvisioner
             // NSIS 静默安装：/S 不显示界面，/D= 指定当前用户目录（必须是最后一个参数）。
             var exitCode = await RunProcessAsync(
                 packagePath,
-                ["/S", $"/D={InstallDirectory}"],
+                ["/S", $"/D={targetDirectory}"],
                 cancellationToken).ConfigureAwait(false);
             return exitCode == 0;
         }
@@ -278,7 +302,7 @@ public static class SevenZipProvisioner
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             timeout.CancelAfter(TimeSpan.FromSeconds(10));
             var result = await new ArchiveProcessRunner(executablePath, "7-Zip")
-                .RunAsync(["i"], timeout.Token)
+                .RunAsync(["i", "-sccUTF-8"], timeout.Token)
                 .ConfigureAwait(false);
             var output = result.StandardOutput + result.StandardError;
             return SevenZipExitCodes.IsSuccess(result.ExitCode) &&
@@ -531,28 +555,28 @@ public static class SevenZipProvisioner
         return process.ExitCode;
     }
 
-    private static void TryClearInstallDirectory()
+    private static void TryClearInstallDirectory(string directory)
     {
         try
         {
-            if (!Directory.Exists(InstallDirectory))
+            if (!Directory.Exists(directory))
             {
-                Directory.CreateDirectory(InstallDirectory);
+                Directory.CreateDirectory(directory);
                 return;
             }
 
-            foreach (var file in Directory.EnumerateFiles(InstallDirectory, "*", SearchOption.AllDirectories))
+            foreach (var file in Directory.EnumerateFiles(directory, "*", SearchOption.AllDirectories))
             {
                 TryDeleteFile(file);
             }
 
-            foreach (var directory in Directory
-                         .EnumerateDirectories(InstallDirectory, "*", SearchOption.AllDirectories)
+            foreach (var childDirectory in Directory
+                         .EnumerateDirectories(directory, "*", SearchOption.AllDirectories)
                          .OrderByDescending(path => path.Length))
             {
                 try
                 {
-                    Directory.Delete(directory);
+                    Directory.Delete(childDirectory);
                 }
                 catch
                 {

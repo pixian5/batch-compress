@@ -3,3 +3,6 @@ tools/7zip/**/*.txt -text whitespace=-trailing-space
 
 # GPT-5, 2026-08-06：RAR 官方分发文件及授权 key 必须保持原始字节，禁止 Git 转换 CRLF。
 tools/rarmacOS/** -text whitespace=-trailing-space
+
+# GPT-6, 2026-12-12：跨平台脚本保持 LF，Windows 检出后可直接在 Linux 执行。
+scripts/*.sh text eol=lf

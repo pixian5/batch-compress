@@ -16,6 +16,7 @@ public sealed class SevenZipArchiveEngine : IArchiveEngine
 {
     private readonly string? _configuredExecutablePath;
     private string? _executablePath;
+    private readonly SemaphoreSlim _availabilityGate = new(1, 1);
 
     public SevenZipArchiveEngine(string? executablePath = null)
     {
@@ -27,8 +28,20 @@ public sealed class SevenZipArchiveEngine : IArchiveEngine
 
     public async Task<bool> IsAvailableAsync(CancellationToken cancellationToken = default)
     {
-        _executablePath = await FindExecutableAsync(cancellationToken).ConfigureAwait(false);
-        return !string.IsNullOrEmpty(_executablePath);
+        cancellationToken.ThrowIfCancellationRequested();
+        if (File.Exists(_executablePath)) return true;
+        await _availabilityGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            if (File.Exists(_executablePath)) return true;
+            // GPT-6, 2026-12-13：并发任务共用校验结果，避免重复启动后端及超时覆盖可用路径。
+            _executablePath = await FindExecutableAsync(cancellationToken).ConfigureAwait(false);
+            return !string.IsNullOrEmpty(_executablePath);
+        }
+        finally
+        {
+            _availabilityGate.Release();
+        }
     }
 
     public async Task<ArchiveResult> CompressAsync(
@@ -242,9 +255,9 @@ public sealed class SevenZipArchiveEngine : IArchiveEngine
             }
 
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            timeout.CancelAfter(TimeSpan.FromSeconds(3));
+            timeout.CancelAfter(TimeSpan.FromSeconds(10));
             var result = await new ArchiveProcessRunner(path, "7-Zip")
-                .RunAsync(["i"], timeout.Token)
+                .RunAsync(["i", "-sccUTF-8"], timeout.Token)
                 .ConfigureAwait(false);
             var output = result.StandardOutput + result.StandardError;
             if (!SevenZipExitCodes.IsSuccess(result.ExitCode) ||

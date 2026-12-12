@@ -191,7 +191,11 @@ internal static partial class Program
             ("覆盖归档中断事务恢复", TestInterruptedArchiveReplacementRecovery),
             ("本机归档事务真实往返", TestNativeArchiveTransactions),
             ("解压提交中断后的磁盘恢复", TestInterruptedExtractionRecovery),
-            ("Windows RAR 探测不启动图形程序", TestRarConsoleOnlyDiscovery)
+            ("Windows RAR 探测不启动图形程序", TestRarConsoleOnlyDiscovery),
+            ("解压提交保护批次源归档和分卷", TestProtectedArchiveInputs),
+            ("目录属性与恢复登记容错", TestExtractionMetadataAndRegistrationFaults),
+            ("提交锁等待不阻塞调用及可取消", TestExtractionCommitReturnsBeforeLockAcquired),
+            ("7-Zip并发校验与官方备用地址", TestSevenZipConcurrentAvailabilityAndMirror)
         };
 
         // GLM-5.3, 2026-11-03：跑完全部测试后统一输出失败汇总，CI 中一次可见所有失败项；

@@ -84,8 +84,15 @@ internal sealed class ExtractionRecoveryJournal : IDisposable
         else Directory.CreateDirectory(registry, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
         var registration = Path.Combine(registry, Path.GetFileName(workspace) + ".json");
         var temporary = registration + ".tmp";
+        var scope = registration + ".scope";
         try
         {
+            using (var stream = new FileStream(scope + ".tmp", FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                JsonSerializer.Serialize(stream, output);
+                stream.Flush(flushToDisk: true);
+            }
+            File.Move(scope + ".tmp", scope);
             using (var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
             {
                 JsonSerializer.Serialize(stream, new Registration(workspace, output));
@@ -94,16 +101,37 @@ internal sealed class ExtractionRecoveryJournal : IDisposable
             File.Move(temporary, registration);
             return registration;
         }
-        finally { File.Delete(temporary); }
+        finally
+        {
+            File.Delete(temporary);
+            File.Delete(scope + ".tmp");
+            if (!File.Exists(registration)) File.Delete(scope);
+        }
     }
 
-    internal static IEnumerable<Pending> Find(string registry, string output)
+    internal static IEnumerable<Pending> Find(string registry, string output, Action<string> warn)
     {
         if (!Directory.Exists(registry)) yield break;
+        foreach (var scope in Directory.GetFiles(registry, WorkspacePrefix + "*.json.scope"))
+        {
+            var reference = scope[..^".scope".Length];
+            if (!File.Exists(reference))
+                HandleInvalidRegistration(reference, output, warn, new IOException("恢复登记缺失，关联范围仍存在"));
+        }
         foreach (var reference in Directory.GetFiles(registry, WorkspacePrefix + "*.json"))
         {
-            var item = JsonSerializer.Deserialize<Registration>(File.ReadAllText(reference))
-                ?? throw new IOException($"解压恢复登记无效：{reference}");
+            Registration? item;
+            try
+            {
+                item = JsonSerializer.Deserialize<Registration>(File.ReadAllText(reference));
+                if (item is null || !Path.IsPathFullyQualified(item.Output) || !Path.IsPathFullyQualified(item.Workspace))
+                    throw new JsonException("缺少有效的输出和暂存路径");
+            }
+            catch (Exception ex) when (ex is JsonException or ArgumentException or IOException or UnauthorizedAccessException)
+            {
+                HandleInvalidRegistration(reference, output, warn, ex);
+                continue;
+            }
             if (!FileSystemPathIdentity.IsSameOrDescendant(output, item.Output, item.Output) &&
                 !FileSystemPathIdentity.IsSameOrDescendant(item.Output, output, output))
                 continue;
@@ -148,6 +176,39 @@ internal sealed class ExtractionRecoveryJournal : IDisposable
             var committed = File.Exists(marker) && !File.GetAttributes(marker).HasFlag(FileAttributes.ReparsePoint);
             yield return new Pending(workspace, item.Output, reference, entries, committed);
         }
+    }
+
+    private static void HandleInvalidRegistration(string reference, string output, Action<string> warn, Exception error)
+    {
+        string? scope = null;
+        try
+        {
+            if (File.Exists(reference + ".scope"))
+                scope = JsonSerializer.Deserialize<string>(File.ReadAllText(reference + ".scope"));
+        }
+        catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException)
+        {
+            warn($"读取恢复登记范围失败：{reference}.scope。{ex.Message}");
+        }
+
+        if (!string.IsNullOrWhiteSpace(scope) && Path.IsPathFullyQualified(scope))
+        {
+            if (FileSystemPathIdentity.IsSameOrDescendant(output, scope, scope) ||
+                FileSystemPathIdentity.IsSameOrDescendant(scope, output, output))
+                throw new IOException($"当前输出目录的恢复登记损坏，备份已保留，请检查：{reference}", error);
+            warn($"其他目录的恢复登记损坏，已保留待检查：{reference}。{error.Message}");
+            return;
+        }
+
+        // 无法确定关联目录的旧登记独立隔离，保留原文和所有暂存副本供排查。
+        var isolated = reference + ".invalid-" + Guid.NewGuid().ToString("N");
+        try { File.Move(reference, isolated); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            warn($"恢复登记损坏且无法隔离，已跳过该条登记：{reference}。{ex.Message}");
+            return;
+        }
+        warn($"恢复登记损坏，已隔离为 {isolated}。暂存备份保留。{error.Message}");
     }
 
     private sealed record Registration(string Workspace, string Output);
