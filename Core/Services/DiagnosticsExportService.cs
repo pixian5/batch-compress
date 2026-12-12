@@ -170,14 +170,17 @@ public sealed class DiagnosticsExportService
                 string rawText;
                 if (logFile.EndsWith(".gz", StringComparison.OrdinalIgnoreCase))
                 {
-                    using var fileStream = File.OpenRead(logFile);
+                    using var fileStream = new FileStream(logFile, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
                     using var gzip = new GZipStream(fileStream, CompressionMode.Decompress);
                     using var reader = new StreamReader(gzip, Encoding.UTF8);
                     rawText = await reader.ReadToEndAsync(cancellationToken).ConfigureAwait(false);
                 }
                 else
                 {
-                    rawText = await File.ReadAllTextAsync(logFile, Encoding.UTF8, cancellationToken).ConfigureAwait(false);
+                    // GPT-6：运行日志仍由写入器持有，读取端必须允许共享写入与轮转。
+                    using var fileStream = new FileStream(logFile, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                    using var reader = new StreamReader(fileStream, Encoding.UTF8);
+                    rawText = await reader.ReadToEndAsync(cancellationToken).ConfigureAwait(false);
                 }
 
                 var redactedText = RedactSensitiveText(rawText);

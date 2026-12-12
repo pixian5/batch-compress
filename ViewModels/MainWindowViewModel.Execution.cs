@@ -28,7 +28,6 @@ public partial class MainWindowViewModel
 
         // WorkBuddy, 2026-11-16：0.8.12——Windows 首次使用时先确保 7-Zip 就绪；
         // 其它平台立即返回，不影响启动速度。
-        await EnsureArchiveToolingAsync();
 
         ActivateOperationStateForStart(0);
 
@@ -56,6 +55,7 @@ public partial class MainWindowViewModel
             () => L.CompressionComplete,
             async cancellationToken =>
             {
+                await EnsureArchiveToolingAsync(cancellationToken);
                 // GPT-5, 2026-08-05：处理前统一规范按行输入；空行绝不能成为归档任务。
                 // GLM-5.3, 2026-11-04：批次 2 阶段 2——按行解析下沉到 SourceCollector，
                 // 统一空行/元数据过滤、路径规范化（消除尾部斜杠缺陷）与保序去重。
@@ -102,7 +102,6 @@ public partial class MainWindowViewModel
         }
 
         // WorkBuddy, 2026-11-16：0.8.12——解压同样需要 7-Zip（RAR 也可能回退到 7-Zip）。
-        await EnsureArchiveToolingAsync();
 
         ActivateOperationStateForStart(1);
 
@@ -120,6 +119,7 @@ public partial class MainWindowViewModel
             () => L.DecompressionComplete,
             async cancellationToken =>
             {
+                await EnsureArchiveToolingAsync(cancellationToken);
                 // 解析来源列表；解压密码本模式包含交替密码行。
                 // 列表为空时先尝试自动加载。
                 if (string.IsNullOrEmpty(SourceFileList.Trim()))
@@ -163,6 +163,7 @@ public partial class MainWindowViewModel
     private void CancelOperation()
     {
         _cancellationTokenSource?.Cancel();
+        _archiveToolingCancellation.Cancel();
         AppendCommandLog(L.CancellingOperation + "\n");
     }
 

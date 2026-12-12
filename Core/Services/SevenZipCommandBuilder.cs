@@ -29,7 +29,7 @@ public static class SevenZipCommandBuilder
         var format = definition.Extension;
         var arguments = new List<string>
         {
-            "a",
+            options.ExistingFileMode == ExistingFileMode.Update ? "u" : "a",
             "-bsp1",
             "-sccUTF-8",
             $"-t{definition.ToolFormat}",
@@ -84,7 +84,8 @@ public static class SevenZipCommandBuilder
         arguments.Add(options.ExistingFileMode switch
         {
             ExistingFileMode.Skip => "-aos",
-            ExistingFileMode.Update => "-aou",
+            // 时间比较由暂存结果的事务提交统一执行，后端先完整提取到私有目录。
+            ExistingFileMode.Update => "-aoa",
             ExistingFileMode.Overwrite => "-aoa",
             _ => throw new ArgumentOutOfRangeException(nameof(options.ExistingFileMode))
         });

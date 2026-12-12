@@ -102,7 +102,7 @@ internal static partial class Program
         try
         {
             // 1) 并发执行中外部取消：所有已启动任务抛取消异常聚合传播、不触发关机。
-            var cancelEngine = new ScriptedArchiveEngine { CancelAfterMilliseconds = 400 };
+            var cancelEngine = new BarrierCancellationEngine(3);
             var cancelSources = new List<string>();
             for (var i = 0; i < 3; i++)
             {
@@ -113,10 +113,8 @@ internal static partial class Program
             }
 
             using var cts = new CancellationTokenSource();
-            cts.CancelAfter(50);
             var cancelSystem = new RecordingSystemIntegration();
-            await AssertThrowsAsync<OperationCanceledException>(
-                new BatchOperationService(cancelEngine, cancelSystem).BatchCompressAsync(
+            var cancelling = new BatchOperationService(cancelEngine, cancelSystem).BatchCompressAsync(
                     cancelSources,
                     new BatchOperationOptions
                     {
@@ -126,8 +124,11 @@ internal static partial class Program
                         MaxConcurrency = 3,
                         ShutdownAfterComplete = true
                     },
-                    new SnapshotProgress([]), cts.Token));
-            AssertEqual(3, cancelEngine.CompressionInputs.Count);
+                    new SnapshotProgress([]), cts.Token);
+            try { await cancelEngine.AllStarted.Task.WaitAsync(TimeSpan.FromSeconds(10)); }
+            finally { cts.Cancel(); }
+            await AssertThrowsAsync<OperationCanceledException>(cancelling);
+            AssertEqual(3, cancelEngine.StartedCount);
             AssertEqual(0, cancelSystem.ShutdownCalls);
 
             // 2) 大小上限：4 个来源、并发 2、每项真实写出 1MB、上限 0.0005GB——
@@ -168,6 +169,23 @@ internal static partial class Program
         {
             Directory.Delete(root, true);
         }
+    }
+
+    // GPT-6：用启动屏障代替固定50毫秒，验证取消传播而非机器调度速度。
+    private sealed class BarrierCancellationEngine(int expected) : IArchiveEngine
+    {
+        public int StartedCount;
+        public TaskCompletionSource AllStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public bool IsAvailable() => true;
+        public async Task<ArchiveResult> CompressAsync(string input, string output, ArchiveOptions options,
+            CancellationToken cancellationToken = default)
+        {
+            if (Interlocked.Increment(ref StartedCount) == expected) AllStarted.TrySetResult();
+            await Task.Delay(Timeout.Infinite, cancellationToken);
+            throw new InvalidOperationException("等待取消的测试引擎不应正常返回");
+        }
+        public Task<ArchiveResult> ExtractAsync(string input, string output, ArchiveOptions options,
+            CancellationToken cancellationToken = default) => throw new NotSupportedException();
     }
 
     // Antigravity, 2026-11-07：批次 13——压缩失败时回滚本次新增的在途未完成文件与分卷残片。

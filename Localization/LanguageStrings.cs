@@ -197,6 +197,7 @@ public class LanguageStrings : INotifyPropertyChanged
     public string BatchOutputCollision { get; set; } = "批次输出目标冲突，已在执行前停止：{0}（来源：{1}）";
     public string BatchOutputInsideSource { get; set; } = "输出目录位于待压缩目录内部，已在执行前停止：{0} -> {1}";
     public string BatchOutputMatchesSource { get; set; } = "输出文件会覆盖本批次来源，已在执行前停止：{0}（来源：{1}）";
+    public string BatchOverlappingSources { get; set; } = "删除或移动来源时不允许父子路径重叠，已在执行前停止：{0}";
     public string SkipExistingOutput { get; set; } = "[跳过] 已存在：{0}";
     public string CompressionStarted { get; set; } = "[开始压缩] {0}";
     public string ExtractionStarted { get; set; } = "[开始解压] {0}";

@@ -66,7 +66,7 @@ public class ArchiveOptions
 public sealed record ArchiveResult
 {
     public bool Success { get; init; }
-    // GPT-6, 2026-12-12：暂存解压提交时保留实际后端的更新语义；7-Zip -aou 重命名冲突新文件，RAR -u 比较修改时间。
+    // 可供显式重命名策略使用；默认更新已统一由事务比较修改时间，不自动重命名。
     public bool RenameConflictingExtractedFiles { get; init; }
     // Claude Opus 5.5, 2026-11-20：0.8.20——归档程序返回码 1（非致命警告）。7-Zip/RAR 在部分文件
     // 无法读取时也返回 1，归档可能缺文件；为 true 时管线禁止删除/移动来源，避免数据丢失。

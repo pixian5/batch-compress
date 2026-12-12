@@ -36,6 +36,9 @@ public partial class MainWindowViewModel : IDisposable
         }
 
         _disposed = true;
+        // GPT-6：关闭窗口同时取消后台下载和安装，不能让工具准备进程残留。
+        _archiveToolingCancellation.Cancel();
+        _archiveToolingCancellation.Dispose();
 
         // Gemini 4 Neon, 2026-11-27：批次 40——关闭窗口前先持久化安全用户偏好。
         SaveUserPreferences();

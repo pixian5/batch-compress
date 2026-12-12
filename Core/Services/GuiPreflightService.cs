@@ -35,11 +35,8 @@ public static class GuiPreflightService
     {
         ArgumentNullException.ThrowIfNull(options);
 
-        var collected = (rawSourcePaths ?? [])
-            .Select(SourceCollector.NormalizePath)
-            .Where(path => path.Length > 0 && !SystemMetadataFileFilter.ShouldSkip(path))
-            .Distinct(VolumeAwarePathComparer.Instance)
-            .ToArray();
+        // GPT-6：与真实执行共用字面来源收集，保留需要显式报告的大小写别名。
+        var collected = SourceCollector.CollectCompressionSources(rawSourcePaths);
 
         var issueLines = new List<string>();
         var normalizedFormat = ArchiveFormatCatalog.Normalize(options.Extension);
@@ -191,6 +188,7 @@ public static class GuiPreflightService
                 string.Format(L.BatchOutputInsideSource, issue.SourcePaths.FirstOrDefault() ?? string.Empty, issue.TargetPath),
             BatchPreflightIssueKind.OutputMatchesSource =>
                 string.Format(L.BatchOutputMatchesSource, issue.TargetPath, sources),
+            BatchPreflightIssueKind.OverlappingSources => string.Format(L.BatchOverlappingSources, sources),
             _ => issue.TargetPath
         };
     }

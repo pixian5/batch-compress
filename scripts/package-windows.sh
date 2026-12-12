@@ -50,7 +50,15 @@ cp "$publish_dir/BatchCompress.Avalonia.exe" "$dist_dir/stage/BatchCompress.Aval
 cp "$repo_root/LICENSE" "$dist_dir/stage/BatchCompress.Avalonia/"
 rm -f "$zip_path"
 # GPT-6, 2026-12-12：归档写到最终绝对路径，清理暂存目录后仍保留产物。
-(cd "$dist_dir/stage" && zip -r -q "$zip_path" "BatchCompress.Avalonia")
+if command -v zip >/dev/null 2>&1; then
+  (cd "$dist_dir/stage" && zip -r -q "$zip_path" "BatchCompress.Avalonia")
+elif command -v python3 >/dev/null 2>&1; then
+  # 新服务器只需Python标准库，避免为打包安装全局归档工具。
+  (cd "$dist_dir/stage" && python3 -m zipfile -c "$zip_path" "BatchCompress.Avalonia")
+else
+  echo 'zip or python3 is required for Windows packaging' >&2
+  exit 1
+fi
 rm -rf "$dist_dir/stage" "$publish_dir"
 if [[ ! -f "$zip_path" ]]; then
   echo "zip packaging failed: $zip_path" >&2

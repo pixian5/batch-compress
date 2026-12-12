@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Threading;
@@ -21,6 +22,7 @@ internal sealed class ExtractionOutputTransaction : IDisposable
     private readonly Action<string>? _trace;
     private readonly string _registryDirectory;
     private readonly ProtectedArchiveInputs? _protectedInputs;
+    private readonly ProtectedCompressionSources? _protectedCompressionSources;
     private readonly List<Replacement> _replacements = new();
     private readonly List<string> _createdDirectories = new();
     private bool _preserveWorkspace;
@@ -29,13 +31,15 @@ internal sealed class ExtractionOutputTransaction : IDisposable
     public string StagingDirectory { get; }
 
     public ExtractionOutputTransaction(string outputDirectory, Action<string> warn, Action<string>? trace = null,
-        string? registryDirectory = null, ProtectedArchiveInputs? protectedInputs = null)
+        string? registryDirectory = null, ProtectedArchiveInputs? protectedInputs = null,
+        ProtectedCompressionSources? protectedCompressionSources = null)
     {
         _outputDirectory = Path.TrimEndingDirectorySeparator(FileSystemPathIdentity.ResolveBestEffort(outputDirectory));
         _warn = warn;
         _trace = trace;
         _registryDirectory = registryDirectory ?? ExtractionRecoveryJournal.DefaultRegistryDirectory();
         _protectedInputs = protectedInputs;
+        _protectedCompressionSources = protectedCompressionSources;
         // 暂存目录放在目标卷的最近既有父目录，既不提前创建最终输出，也避免跨卷移动。
         var parent = _outputDirectory;
         while (!Directory.Exists(parent))
@@ -58,21 +62,29 @@ internal sealed class ExtractionOutputTransaction : IDisposable
         CancellationToken cancellationToken) =>
         Task.Run(() => CommitOnWorkerAsync(mode, renameConflicts, cancellationToken), cancellationToken);
 
-    private async Task CommitOnWorkerAsync(ExistingFileMode mode, bool renameConflicts, CancellationToken cancellationToken)
+    internal Task RecoverOnlyAsync(CancellationToken cancellationToken) =>
+        Task.Run(() => CommitOnWorkerAsync(ExistingFileMode.Overwrite, false, cancellationToken, recoverOnly: true), cancellationToken);
+
+    private async Task CommitOnWorkerAsync(ExistingFileMode mode, bool renameConflicts, CancellationToken cancellationToken,
+        bool recoverOnly = false)
     {
+        var elapsed = Stopwatch.StartNew();
         await CommitGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
             using var lease = ExtractionRecoveryJournal.Lock(cancellationToken);
+            _trace?.Invoke($"解压提交锁已获得：{_outputDirectory}；等待毫秒：{elapsed.ElapsedMilliseconds}");
             try
             {
                 RecoverPending(cancellationToken);
+                if (recoverOnly) return;
                 _protectedInputs?.Validate(StagingDirectory, _outputDirectory, cancellationToken);
                 CommitWithJournal(mode, renameConflicts, cancellationToken);
             }
             finally
             {
                 lease.ReleaseMutex();
+                _trace?.Invoke($"解压提交工作线程结束：{_outputDirectory}；总毫秒：{elapsed.ElapsedMilliseconds}");
             }
         }
         finally
@@ -187,6 +199,8 @@ internal sealed class ExtractionOutputTransaction : IDisposable
 
     private void PublishEntry(string source, string target, bool targetExists)
     {
+        _protectedCompressionSources?.EnsureUnprotected(target,
+            includeDescendants: File.GetAttributes(source).HasFlag(FileAttributes.Directory));
         _protectedInputs?.EnsureUnprotected(target,
             includeDescendants: File.GetAttributes(source).HasFlag(FileAttributes.Directory));
         var replacement = new Replacement(source, target,
@@ -230,7 +244,11 @@ internal sealed class ExtractionOutputTransaction : IDisposable
             if (!pending.Committed)
             {
                 foreach (var entry in pending.Entries)
-                    if (entry.Target is not null) _protectedInputs?.EnsureUnprotected(entry.Target, includeDescendants: true);
+                    if (entry.Target is not null)
+                    {
+                        _protectedInputs?.EnsureUnprotected(entry.Target, includeDescendants: true);
+                        _protectedCompressionSources?.EnsureUnprotected(entry.Target, includeDescendants: true);
+                    }
                 _warn($"发现未完成的解压提交，正在恢复：{pending.Workspace}");
                 foreach (var entry in pending.Entries.Reverse())
                 {

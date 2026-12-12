@@ -140,6 +140,7 @@
     "BatchOutputCollision": "批次输出目标冲突，已在执行前停止：{0}（来源：{1}）",
     "BatchOutputInsideSource": "输出目录位于待压缩目录内部，已在执行前停止：{0} -> {1}",
     "BatchOutputMatchesSource": "输出文件会覆盖本批次来源，已在执行前停止：{0}（来源：{1}）",
+    "BatchOverlappingSources": "删除或移动来源时不允许父子路径重叠，已在执行前停止：{0}",
     "SkipExistingOutput": "[跳过] 已存在：{0}",
     "CompressionStarted": "[开始压缩] {0}",
     "ExtractionStarted": "[开始解压] {0}",

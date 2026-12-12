@@ -232,6 +232,7 @@ public class HeadlessBatchRunner
             WriteLine(string.Format(L.CliRunnerLogFile, _logger.LogFilePath));
 
             return progressInfo.FailCount > 0 ||
+                   progressInfo.NonExistCount > 0 ||
                    progressInfo.PostProcessFailCount > 0 ||
                    progressInfo.IncompleteVolumeCount > 0 ||
                    progressInfo.AmbiguousArchiveCount > 0
@@ -378,6 +379,8 @@ public class HeadlessBatchRunner
                         L.BatchOutputInsideSource, issue.SourcePaths.FirstOrDefault() ?? string.Empty, issue.TargetPath),
                     BatchPreflightIssueKind.OutputMatchesSource => string.Format(
                         L.BatchOutputMatchesSource, issue.TargetPath, string.Join(", ", issue.SourcePaths)),
+                    BatchPreflightIssueKind.OverlappingSources => string.Format(
+                        L.BatchOverlappingSources, string.Join(", ", issue.SourcePaths)),
                     _ => issue.TargetPath
                 };
                 WriteLine(message);

@@ -409,7 +409,8 @@ public class BatchOperationService
         }
 
         var pipeline = new BatchExecutionPipeline<string>(
-            new CompressionItemAdapter(_archiveEngine, normalizedFormat, formatDefinition, _logger),
+            new CompressionItemAdapter(_archiveEngine, normalizedFormat, formatDefinition, _logger,
+                new ProtectedCompressionSources(sourcePaths)),
             _postProcessService,
             _systemIntegration,
             _logger);
@@ -458,6 +459,7 @@ public class BatchOperationService
                 string.Format(L.BatchOutputInsideSource, issue.SourcePaths.FirstOrDefault() ?? string.Empty, issue.TargetPath),
             BatchPreflightIssueKind.OutputMatchesSource =>
                 string.Format(L.BatchOutputMatchesSource, issue.TargetPath, sources),
+            BatchPreflightIssueKind.OverlappingSources => string.Format(L.BatchOverlappingSources, sources),
             _ => issue.TargetPath
         };
     }

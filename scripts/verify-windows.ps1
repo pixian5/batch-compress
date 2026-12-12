@@ -17,14 +17,16 @@ $LockStream = $null
 
 try {
     Write-Host "== 1. Release 构建与全部单元测试 =="
-    dotnet build BatchCompress.Avalonia.sln -c Release --nologo
+    dotnet build BatchCompress.Avalonia.sln -c Release --nologo --disable-build-servers
     if ($LASTEXITCODE -ne 0) { throw "主工程构建失败" }
 
-    dotnet build BatchCompress.Avalonia.Tests\BatchCompress.Avalonia.Tests.csproj -c Release --nologo
+    dotnet build BatchCompress.Avalonia.Tests\BatchCompress.Avalonia.Tests.csproj -c Release --nologo --disable-build-servers
     if ($LASTEXITCODE -ne 0) { throw "测试工程构建失败" }
 
-    dotnet run -c Release --no-build --project BatchCompress.Avalonia.Tests\BatchCompress.Avalonia.Tests.csproj
+    dotnet run -c Release --no-build --disable-build-servers --project BatchCompress.Avalonia.Tests\BatchCompress.Avalonia.Tests.csproj
     if ($LASTEXITCODE -ne 0) { throw "单元测试未全部通过" }
+    dotnet run -c Release --no-build --disable-build-servers --project BatchCompress.Avalonia.UiTests\BatchCompress.Avalonia.UiTests.csproj
+    if ($LASTEXITCODE -ne 0) { throw "无窗口界面验收失败" }
 
     Write-Host "== 2. 验证文件被独占占用导致返回码 1 时直接判失败 =="
     $SrcDir = Join-Path $TempRoot "src"
@@ -42,7 +44,7 @@ try {
         [System.IO.FileAccess]::Read,
         [System.IO.FileShare]::None)
 
-    & dotnet run -c Release --no-build --project BatchCompress.Avalonia.csproj -- `
+    & dotnet run -c Release --no-build --disable-build-servers --project BatchCompress.Avalonia.csproj -- `
         compress --source $SrcDir --output $OutDir --format 7z --no-random-password --delete-source --test
     $CompressExit = $LASTEXITCODE
 
@@ -67,11 +69,11 @@ try {
     Write-Host "== 3. 验证正常压缩与 --strict-extract 解压闭环 =="
     $CleanOut = Join-Path $TempRoot "clean-out"
     $ExtractOut = Join-Path $TempRoot "extract-out"
-    & dotnet run -c Release --no-build --project BatchCompress.Avalonia.csproj -- `
+    & dotnet run -c Release --no-build --disable-build-servers --project BatchCompress.Avalonia.csproj -- `
         compress --input $OkFile --output $CleanOut --format 7z --no-random-password --test
     if ($LASTEXITCODE -ne 0) { throw "正常压缩失败" }
 
-    & dotnet run -c Release --no-build --project BatchCompress.Avalonia.csproj -- `
+    & dotnet run -c Release --no-build --disable-build-servers --project BatchCompress.Avalonia.csproj -- `
         extract --input (Join-Path $CleanOut "ok.txt.7z") --output $ExtractOut --format 7z --no-random-password --strict-extract
     if ($LASTEXITCODE -ne 0) { throw "严格解压失败" }
 

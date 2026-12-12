@@ -72,16 +72,14 @@ internal sealed class ExtractionRecoveryJournal : IDisposable
 
     internal static string DefaultRegistryDirectory()
     {
-        var data = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-        if (string.IsNullOrEmpty(data)) throw new IOException("找不到本机应用数据目录，无法登记解压恢复记录。");
+        var data = ApplicationDataDirectory.ResolveLocalDataRoot();
         return Path.Combine(data, "BatchCompress", "ExtractionRecovery");
     }
 
     // 恢复只信任应用登记过的事务，不能把归档解压出的普通文件当作事务记录。
     internal static string Register(string registry, string workspace, string output)
     {
-        if (OperatingSystem.IsWindows()) Directory.CreateDirectory(registry);
-        else Directory.CreateDirectory(registry, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        ApplicationDataDirectory.CreatePrivate(registry);
         var registration = Path.Combine(registry, Path.GetFileName(workspace) + ".json");
         var temporary = registration + ".tmp";
         var scope = registration + ".scope";

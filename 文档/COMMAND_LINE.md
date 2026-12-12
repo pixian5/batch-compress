@@ -55,12 +55,12 @@ macOS 应用包中的可执行文件：
 | `--recovery 0..100` | RAR 恢复记录百分比。 |
 | `--comment PATH` | RAR 注释文本文件。 |
 | `--temp-dir PATH` | 归档程序临时目录。 |
-| `--existing skip|update|overwrite` | 已有文件处理策略。 |
+| `--existing skip|update|overwrite` | 跳过、仅更新较新文件、覆盖；0.8.44 起各后端解压更新语义统一，不再自动重命名。压缩更新使用私有副本且发布前强制校验。 |
 | `--strict-extract` | 严格解压模式：连同符号链接、权限/属性、尾部多余字节等可忽略警告也判失败并回滚残留（写入/路径等重大警告默认已判失败）。 |
 | `--lock` | 锁定 RAR 归档；不能与 `--existing update` 同时使用。 |
 | `--password-name archive|base` | 随机密码依据：完整归档名（默认）或去除归档扩展名。 |
 | `--max-size-gb N` | 最大处理总量；0 表示不限。 |
-| `--delete-source` / `--move-source` | 成功后删除或移动，二者互斥。 |
+| `--delete-source` / `--move-source` | 成功后删除或移动，二者互斥；父目录和子路径同时为来源时预检阻止整批。 |
 | `--shutdown` | 全部任务完成后请求系统关机。 |
 | `--concurrency N` / `-j N` | 并发执行任务数，1-16；默认 1 串行。语义见[并发执行](#并发执行)。 |
 

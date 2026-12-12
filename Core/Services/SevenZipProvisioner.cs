@@ -542,6 +542,7 @@ public static class SevenZipProvisioner
                 if (!process.HasExited)
                 {
                     process.Kill(entireProcessTree: true);
+                    await process.WaitForExitAsync(CancellationToken.None).ConfigureAwait(false);
                 }
             }
             catch

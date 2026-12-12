@@ -25,6 +25,7 @@ public partial class MainWindowViewModel : ViewModelBase
 {
     private readonly IArchiveEngine _archiveEngine;
     private readonly ISystemIntegration _systemIntegration;
+    private readonly Func<CancellationToken, Task<SevenZipProvisionResult>>? _toolingProvisioner;
 
     // WorkBuddy, 2026-11-15：批次 20（P4-3）——最近一次批处理的逐项结果收集器。
     internal BatchReportCollector? LastReportCollector;
@@ -451,12 +452,12 @@ public partial class MainWindowViewModel : ViewModelBase
     // 不写入应用包内部；日志是辅助能力，创建失败不能阻止窗口启动。
     // WorkBuddy, 2026-11-16：批次 27——目录改由 ApplicationInfoService 统一提供，
     // 保证「关于」弹窗显示的路径就是这里实际写入的路径。
-    private static FileLoggerService? CreateGuiFileLogger()
+    private static FileLoggerService? CreateGuiFileLogger(string? directory = null)
     {
         try
         {
             var logPath = Path.Combine(
-                ApplicationInfoService.ResolveGuiLogDirectory(),
+                directory ?? ApplicationInfoService.ResolveGuiLogDirectory(),
                 $"batchcompress_gui_{DateTime.Now:yyyyMMdd_HHmmss}.log");
             return new FileLoggerService(logPath);
         }
@@ -468,17 +469,22 @@ public partial class MainWindowViewModel : ViewModelBase
 
     public MainWindowViewModel(
         EnclosureConfigService? enclosureConfig = null,
-        UserPreferencesService? preferencesService = null)
+        UserPreferencesService? preferencesService = null,
+        IArchiveEngine? archiveEngine = null,
+        ISystemIntegration? systemIntegration = null,
+        Func<CancellationToken, Task<SevenZipProvisionResult>>? toolingProvisioner = null,
+        string? logDirectory = null)
     {
         // GLM-5.3, 2026-11-04：批次 9——附件配置服务可注入；默认行为与批次 8 一致。
         _enclosureConfig = enclosureConfig ?? new EnclosureConfigService();
         _preferencesService = preferencesService ?? new UserPreferencesService();
 
         // GPT-5, 2026-08-06：按归档格式选择 WinRAR/RAR 或官方 7zz，界面不直接依赖具体命令行工具。
-        _archiveEngine = new ArchiveEngineRouter();
-        _systemIntegration = new SystemIntegrationService();
+        _archiveEngine = archiveEngine ?? new ArchiveEngineRouter();
+        _systemIntegration = systemIntegration ?? new SystemIntegrationService();
+        _toolingProvisioner = toolingProvisioner;
         // GPT-5, 2026-09-30：GUI 把文件日志器注入批处理服务，使后处理失败原因等诊断留痕；设计器模式不写日志。
-        _fileLogger = Design.IsDesignMode ? null : CreateGuiFileLogger();
+        _fileLogger = Design.IsDesignMode ? null : CreateGuiFileLogger(logDirectory);
         _batchOperationService = new BatchOperationService(_archiveEngine, _systemIntegration, _fileLogger);
 
         // WorkBuddy, 2026-11-16：批次 25（P2）——缩放按钮文案跟随语言切换刷新。

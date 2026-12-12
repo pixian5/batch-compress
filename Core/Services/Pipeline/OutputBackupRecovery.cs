@@ -13,7 +13,7 @@ internal static class OutputBackupRecovery
 {
     internal const string BackupSuffix = ".batchcompress-backup";
 
-    internal static void RecoverDirectory(string directory)
+    internal static void RecoverDirectory(string directory, ProtectedCompressionSources? protection = null)
     {
         if (!Directory.Exists(directory))
         {
@@ -27,7 +27,7 @@ internal static class OutputBackupRecovery
         foreach (var journalPath in Directory.EnumerateFiles(directory,
                      "*" + CompressionOutputTransaction.JournalSuffix, SearchOption.TopDirectoryOnly).ToArray())
         {
-            hasActiveTransaction |= !CompressionOutputTransaction.Recover(journalPath, ownedBackups);
+            hasActiveTransaction |= !CompressionOutputTransaction.Recover(journalPath, ownedBackups, protection);
         }
 
         // 存活事务的记录可能正在更新，不读取它猜测所有权；本轮暂缓旧版散落备份恢复。
@@ -36,6 +36,8 @@ internal static class OutputBackupRecovery
         {
             if (ownedBackups.Contains(backupPath)) continue;
             var originalPath = backupPath[..^BackupSuffix.Length];
+            protection?.EnsureUnprotected(backupPath);
+            protection?.EnsureUnprotected(originalPath);
             TryRecoverPair(originalPath, backupPath);
         }
     }

@@ -220,7 +220,7 @@ internal static partial class Program
         AssertEqual("/tmp/archive with space.7z", skipArguments[^1]);
 
         options.ExistingFileMode = ExistingFileMode.Update;
-        AssertContains(SevenZipCommandBuilder.BuildExtractionArguments("a.7z", "out", options), "-aou");
+        AssertContains(SevenZipCommandBuilder.BuildExtractionArguments("a.7z", "out", options), "-aoa");
         options.ExistingFileMode = ExistingFileMode.Overwrite;
         AssertContains(SevenZipCommandBuilder.BuildExtractionArguments("a.7z", "out", options), "-aoa");
         options.ArchiveFormat = "zip";

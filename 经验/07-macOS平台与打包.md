@@ -46,6 +46,8 @@ Avalonia 用 PNG，访达用 ICNS。先用 `sips` 把 ICO 转 PNG，生成各尺
 
 ## 8. 打包脚本的几个开关要记住
 
+默认仅测试win64，其他平台需用户明确指定。0.8.44的历史跨平台包检查发现从Windows上传源码会丢失7zz执行位，打包阶段应显式设置对应工具权限，不能只检查主程序可执行。ARM64原生运行缺环境时只报告结构检查通过，不能以架构匹配替代运行结果。
+
 - 无参数：安装到 `/Applications`（可用 `BATCHCOMPRESS_APP_DIR` 改输出位置）。
 - `--dist`：只产出 `.app.zip`，不动本机已安装版本，产物名与 `VERSION` 绑定。
 - `--check`：只检查 `dotnet` / `swiftc` / `VERSION` 是否就绪。

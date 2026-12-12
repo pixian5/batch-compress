@@ -50,6 +50,7 @@ internal sealed class CompressionItemAdapter : IBatchItemAdapter<string>
     private readonly string _normalizedFormat;
     private readonly ArchiveFormatDefinition _formatDefinition;
     private readonly ILogger? _logger;
+    private readonly ProtectedCompressionSources? _protectedSources;
     // 同一输出目录在一次批处理里只扫描一次备份残片。
     private readonly HashSet<string> _recoveredOutputDirectories = new(VolumeAwarePathComparer.Instance);
     private readonly object _recoveryGate = new();
@@ -61,12 +62,14 @@ internal sealed class CompressionItemAdapter : IBatchItemAdapter<string>
         IArchiveEngine archiveEngine,
         string normalizedFormat,
         ArchiveFormatDefinition formatDefinition,
-        ILogger? logger = null)
+        ILogger? logger = null,
+        ProtectedCompressionSources? protectedSources = null)
     {
         _archiveEngine = archiveEngine;
         _normalizedFormat = normalizedFormat;
         _formatDefinition = formatDefinition;
         _logger = logger;
+        _protectedSources = protectedSources;
     }
 
     private void Log(LogLevel level, string message)
@@ -120,6 +123,7 @@ internal sealed class CompressionItemAdapter : IBatchItemAdapter<string>
         // 使用来源项目名称构造输出归档名称。
         var outputPath = BuildOutputPath(options.OutputPath, sourcePath, _normalizedFormat);
         var outputDirectory = Path.GetDirectoryName(outputPath) ?? Directory.GetCurrentDirectory();
+        _protectedSources?.EnsureOutputSafe(outputPath);
         Directory.CreateDirectory(outputDirectory);
         RecoverOutputDirectoryOnce(outputDirectory);
         var outputFileName = Path.GetFileName(outputPath);
@@ -210,17 +214,26 @@ internal sealed class CompressionItemAdapter : IBatchItemAdapter<string>
         {
             // GPT-6, 2026-12-12：输出主文件暂时不存在也可能有覆盖任务在途，先锁定后再读取归档组。
             outputTransaction.LockOutput();
+            _protectedSources?.EnsureOutputSafe(prepared.OutputPath);
+            // 更新副本共用解压发布日志，下一次压缩同样先恢复中断提交。
+            using (var recovery = new ExtractionOutputTransaction(Path.GetDirectoryName(prepared.OutputPath)!,
+                       message => Log(LogLevel.Warning, message), message => Log(LogLevel.Debug, message),
+                       protectedCompressionSources: _protectedSources))
+                await recovery.RecoverOnlyAsync(cancellationToken).ConfigureAwait(false);
             var preExistingFiles = SnapshotOutputFiles(prepared.OutputPath);
             prepared.PreExistingOutputFiles = preExistingFiles;
             var existingArchives = ArchiveVolumeResolver.ResolveOutputFiles(prepared.OutputPath);
+            foreach (var path in existingArchives) _protectedSources?.EnsureUnprotected(path);
             if (prepared.Options.ExistingFileMode == ExistingFileMode.Overwrite && existingArchives.Count > 0)
             {
                 outputTransaction.Begin(existingArchives);
             }
 
             prepared.ExecutionStarted = true;
-            var result = await _archiveEngine.CompressAsync(
-                prepared.SourcePath, prepared.OutputPath, prepared.Options, cancellationToken);
+            var result = prepared.Options.ExistingFileMode == ExistingFileMode.Update && existingArchives.Count > 0
+                ? await ExecuteUpdateAsync(prepared, existingArchives, cancellationToken)
+                : await _archiveEngine.CompressAsync(
+                    prepared.SourcePath, prepared.OutputPath, prepared.Options, cancellationToken);
             cancellationToken.ThrowIfCancellationRequested();
 
             if (!result.Success)
@@ -255,6 +268,26 @@ internal sealed class CompressionItemAdapter : IBatchItemAdapter<string>
                 catch (Exception ex) { Log(LogLevel.Warning, $"清理附件暂存目录失败：{ex.Message}"); }
             }
         }
+    }
+
+    private async Task<ArchiveResult> ExecuteUpdateAsync(PreparedCompressionItem item,
+        IReadOnlyList<string> originals, CancellationToken cancellationToken)
+    {
+        using var workspace = new CompressionUpdateWorkspace(item.OutputPath, message => Log(LogLevel.Warning, message));
+        Log(LogLevel.Debug, $"归档更新使用私有副本：{item.OutputPath} -> {workspace.OutputPath}");
+        await workspace.CopyInputsAsync(originals, cancellationToken).ConfigureAwait(false);
+        // 更新会替换唯一旧归档，真实引擎必须完成完整性校验后才能发布。
+        item.Options.TestArchive = true;
+        var result = await _archiveEngine.CompressAsync(item.SourcePath, workspace.OutputPath,
+            item.Options, cancellationToken).ConfigureAwait(false);
+        cancellationToken.ThrowIfCancellationRequested();
+        if (result.Success)
+        {
+            _protectedSources?.EnsureOutputSafe(item.OutputPath);
+            await workspace.PublishAsync(item.OutputPath, _protectedSources, cancellationToken).ConfigureAwait(false);
+            Log(LogLevel.Debug, $"归档更新副本发布完成：{item.OutputPath}");
+        }
+        return result;
     }
 
     public long MeasuredBytes(PreparedBatchItem item, double processedSizeGBBefore)
@@ -312,7 +345,7 @@ internal sealed class CompressionItemAdapter : IBatchItemAdapter<string>
             {
                 return;
             }
-            OutputBackupRecovery.RecoverDirectory(directory);
+            OutputBackupRecovery.RecoverDirectory(directory, _protectedSources);
             _recoveredOutputDirectories.Add(directory);
         }
     }
@@ -387,6 +420,7 @@ internal sealed class CompressionItemAdapter : IBatchItemAdapter<string>
 
             foreach (var file in currentFiles)
             {
+                _protectedSources?.EnsureUnprotected(file);
                 if (preExistingFiles == null || !preExistingFiles.Contains(file))
                 {
                     try

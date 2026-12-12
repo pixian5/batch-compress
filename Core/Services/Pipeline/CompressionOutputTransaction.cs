@@ -160,7 +160,7 @@ internal sealed class CompressionOutputTransaction : IDisposable
         }
     }
 
-    internal static bool Recover(string journalPath, ISet<string> ownedBackups)
+    internal static bool Recover(string journalPath, ISet<string> ownedBackups, ProtectedCompressionSources? protection = null)
     {
         var directory = Path.GetDirectoryName(journalPath)!;
         using var transaction = new CompressionOutputTransaction(
@@ -177,6 +177,13 @@ internal sealed class CompressionOutputTransaction : IDisposable
 
         if (!File.Exists(journalPath)) return true;
         transaction._journal = ReadJournal(journalPath);
+        protection?.EnsureUnprotected(journalPath);
+        protection?.EnsureOutputSafe(transaction._outputPath);
+        foreach (var name in transaction._journal.OriginalNames)
+        {
+            protection?.EnsureUnprotected(Path.Combine(directory, name));
+            protection?.EnsureUnprotected(Path.Combine(directory, name) + OutputBackupRecovery.BackupSuffix);
+        }
         foreach (var name in transaction._journal.OriginalNames)
             ownedBackups.Add(Path.Combine(directory, name) + OutputBackupRecovery.BackupSuffix);
         transaction._journalWritten = true;

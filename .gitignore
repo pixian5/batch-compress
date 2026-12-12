@@ -158,6 +158,7 @@ logs/
 *.batchcompress-transaction.json*
 *.batchcompress-interrupted-*
 .batchcompress-extract-*/
+.batchcompress-update-*/
 
 # AI 工具本地数据
 .freebuff/

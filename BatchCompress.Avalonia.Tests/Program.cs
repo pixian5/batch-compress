@@ -18,6 +18,8 @@ internal static partial class Program
     {
         if (args is ["--exercise-extraction-interruption", var fixture, var phase])
             return InterruptExtractionFixture(fixture, phase);
+        if (args is ["--exercise-data-directory", var dataFixture, var dataScenario])
+            return await ExerciseDataDirectory(dataFixture, dataScenario);
 
         var tests = new (string Name, Func<Task> Run)[]
         {
@@ -195,7 +197,14 @@ internal static partial class Program
             ("解压提交保护批次源归档和分卷", TestProtectedArchiveInputs),
             ("目录属性与恢复登记容错", TestExtractionMetadataAndRegistrationFaults),
             ("提交锁等待不阻塞调用及可取消", TestExtractionCommitReturnsBeforeLockAcquired),
-            ("7-Zip并发校验与官方备用地址", TestSevenZipConcurrentAvailabilityAndMirror)
+            ("7-Zip并发校验与官方备用地址", TestSevenZipConcurrentAvailabilityAndMirror),
+            ("压缩全批次来源与输出卷组保护", TestCompressionOutputGroupProtection),
+            ("父子来源删除移动预检", TestOverlappingCompressionPostProcess),
+            ("压缩预检与界面预览一致性", TestCompressionPreflightPreviewConsistency),
+            ("更新归档私有副本事务保护", TestCompressionUpdateTransactionSafety),
+            ("Linux干净用户数据目录初始化", TestCleanLinuxDataDirectory),
+            ("活动日志共享读取与诊断导出", TestDiagnosticsReadsActiveLog),
+            ("压缩更新发布中断后重启恢复", TestCompressionUpdateRestartRecovery)
         };
 
         // GLM-5.3, 2026-11-03：跑完全部测试后统一输出失败汇总，CI 中一次可见所有失败项；

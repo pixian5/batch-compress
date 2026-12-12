@@ -5,6 +5,7 @@ using System.IO;
 using System.Linq;
 using System.Text.RegularExpressions;
 using BatchCompress.Avalonia.Core.Models;
+using BatchCompress.Avalonia.Core.Services.Pipeline;
 
 namespace BatchCompress.Avalonia.Core.Services;
 
@@ -291,6 +292,26 @@ public static class ArchiveVolumeResolver
     /// 为单个输出归档名生成需要枚举的分卷组：主组始终是新式命名；
     /// rar / zip 额外附带旧式组，7z 等其它格式没有旧式命名，保持单组。
     /// </summary>
+    // GPT-6, 2026-12-13：预检复用真实输出组命名规则，尚未生成的卷也不能覆盖批次来源。
+    public static bool IsOutputMember(string outputPath, string candidatePath)
+    {
+        var output = Path.GetFullPath(outputPath);
+        var candidate = Path.GetFullPath(candidatePath);
+        var comparer = FileSystemPathIdentity.GetComparer(output);
+        if (!comparer.Equals(Path.GetDirectoryName(output), Path.GetDirectoryName(candidate))) return false;
+        var name = Path.GetFileName(output);
+        var candidateName = Path.GetFileName(candidate);
+        if (candidateName.EndsWith(OutputBackupRecovery.BackupSuffix, StringComparison.Ordinal))
+            candidateName = candidateName[..^OutputBackupRecovery.BackupSuffix.Length];
+        if (comparer.Equals(name, candidateName)) return true;
+        var comparison = FileSystemPathIdentity.IsCaseSensitive(output) ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
+        if (candidateName.StartsWith(name + CompressionOutputTransaction.JournalSuffix, comparison) ||
+            candidateName.StartsWith(name, comparison) && candidateName.IndexOf(".tmp", name.Length, comparison) >= 0)
+            return true;
+        return CreateOutputPatterns(name).Any(pattern => pattern.Matcher.IsMatch(candidateName) ||
+            pattern.MainVolumeFileName is not null && comparer.Equals(candidateName, pattern.MainVolumeFileName));
+    }
+
     private static IReadOnlyList<VolumePattern> CreateOutputPatterns(string name)
     {
         var primary = CreatePatternFromSingleArchiveName(name);

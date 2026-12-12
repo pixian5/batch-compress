@@ -14,7 +14,8 @@ public enum BatchPreflightIssueKind
 {
     OutputCollision,
     OutputInsideSource,
-    OutputMatchesSource
+    OutputMatchesSource,
+    OverlappingSources
 }
 
 /// <summary>一条阻塞问题及其涉及的路径。</summary>
@@ -110,10 +111,7 @@ public static class BatchPreflightService
     {
         ArgumentNullException.ThrowIfNull(options);
 
-        var normalizedSources = (sourcePaths ?? [])
-            .Select(SourceCollector.NormalizePath)
-            .Where(path => path.Length > 0)
-            .ToList();
+        var normalizedSources = SourceCollector.CollectCompressionSources(sourcePaths);
         var includedSources = FilterCollectionOutputDirectory(normalizedSources, options);
         var issues = new List<BatchPreflightIssue>();
         var outputPlans = new List<OutputPlan>();
@@ -155,6 +153,8 @@ public static class BatchPreflightService
 
         AddOutputSourceConflicts(outputPlans, existingSources, issues);
         AddDuplicateOutputConflicts(outputPlans, options.VolumeSize, issues);
+        if (options.DeleteSourceAfter || options.MoveSourceAfter)
+            AddOverlappingSourceConflicts(existingSources, issues);
 
         return new BatchPreflightResult
         {
@@ -228,22 +228,31 @@ public static class BatchPreflightService
         IReadOnlyList<string> sourcePaths,
         ICollection<BatchPreflightIssue> issues)
     {
+        var protection = new ProtectedCompressionSources(sourcePaths);
         foreach (var plan in outputPlans)
         {
-            var outputIdentity = FileSystemPathIdentity.ResolveBestEffort(plan.TargetPath);
-            var comparer = FileSystemPathIdentity.GetComparer(outputIdentity);
-            foreach (var sourcePath in sourcePaths)
+            if (protection.FindOutputConflict(plan.TargetPath) is { } sourcePath)
             {
-                var sourceIdentity = FileSystemPathIdentity.ResolveBestEffort(sourcePath);
-                if (!comparer.Equals(outputIdentity, sourceIdentity))
-                {
-                    continue;
-                }
-
                 issues.Add(new BatchPreflightIssue(
                     BatchPreflightIssueKind.OutputMatchesSource,
                     plan.TargetPath,
                     [plan.SourcePath, sourcePath]));
+            }
+        }
+    }
+
+    private static void AddOverlappingSourceConflicts(IReadOnlyList<string> sources, ICollection<BatchPreflightIssue> issues)
+    {
+        // 删除或移动任一父来源都会改变后续子来源，提前拒绝使串行和并发结果一致。
+        foreach (var parent in sources.Where(Directory.Exists))
+        {
+            var resolvedParent = FileSystemPathIdentity.ResolveBestEffort(parent);
+            foreach (var child in sources)
+            {
+                if (parent == child) continue;
+                var resolvedChild = FileSystemPathIdentity.ResolveBestEffort(child);
+                if (FileSystemPathIdentity.IsStrictDescendant(resolvedChild, resolvedParent, resolvedParent))
+                    issues.Add(new BatchPreflightIssue(BatchPreflightIssueKind.OverlappingSources, parent, [parent, child]));
             }
         }
     }
@@ -253,6 +262,15 @@ public static class BatchPreflightService
         string? volumeSize,
         ICollection<BatchPreflightIssue> issues)
     {
+        for (var first = 0; first < outputPlans.Count; first++)
+        for (var second = first + 1; second < outputPlans.Count; second++)
+        {
+            var left = FileSystemPathIdentity.ResolveBestEffort(outputPlans[first].TargetPath);
+            var right = FileSystemPathIdentity.ResolveBestEffort(outputPlans[second].TargetPath);
+            if (ArchiveVolumeResolver.IsOutputMember(left, right) || ArchiveVolumeResolver.IsOutputMember(right, left))
+                issues.Add(new BatchPreflightIssue(BatchPreflightIssueKind.OutputCollision, left,
+                    [outputPlans[first].SourcePath, outputPlans[second].SourcePath]));
+        }
         var groups = outputPlans.GroupBy(
             plan => GetCollisionIdentity(plan.TargetPath, !string.IsNullOrWhiteSpace(volumeSize)),
             VolumeAwarePathComparer.Instance);

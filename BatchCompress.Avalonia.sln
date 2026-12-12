@@ -7,12 +7,18 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "BatchCompress.Avalonia", "B
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "BatchCompress.Avalonia.Tests", "BatchCompress.Avalonia.Tests\BatchCompress.Avalonia.Tests.csproj", "{18E47062-6BE3-426C-8335-42220DC26239}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "BatchCompress.Avalonia.UiTests", "BatchCompress.Avalonia.UiTests\BatchCompress.Avalonia.UiTests.csproj", "{0426CC16-54E2-456C-9671-731AB4580844}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
 		Release|Any CPU = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(ProjectConfigurationPlatforms) = postSolution
+		{0426CC16-54E2-456C-9671-731AB4580844}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{0426CC16-54E2-456C-9671-731AB4580844}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{0426CC16-54E2-456C-9671-731AB4580844}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{0426CC16-54E2-456C-9671-731AB4580844}.Release|Any CPU.Build.0 = Release|Any CPU
 		{18E47062-6BE3-426C-8335-42220DC26239}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
 		{18E47062-6BE3-426C-8335-42220DC26239}.Debug|Any CPU.Build.0 = Debug|Any CPU
 		{18E47062-6BE3-426C-8335-42220DC26239}.Release|Any CPU.ActiveCfg = Release|Any CPU

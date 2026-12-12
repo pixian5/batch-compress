@@ -140,6 +140,7 @@
     "BatchOutputCollision": "Batch output collision detected; execution stopped: {0} (sources: {1})",
     "BatchOutputInsideSource": "The output directory is inside a source directory; execution stopped: {0} -> {1}",
     "BatchOutputMatchesSource": "An output file would overwrite a source in this batch; execution stopped: {0} (source: {1})",
+    "BatchOverlappingSources": "Overlapping parent and child sources cannot be deleted or moved in one batch. Stopped before execution: {0}",
     "SkipExistingOutput": "[Skipped] Already exists: {0}",
     "CompressionStarted": "[Compressing] {0}",
     "ExtractionStarted": "[Extracting] {0}",

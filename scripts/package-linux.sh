@@ -113,6 +113,11 @@ mkdir -p "$stage_root/BatchCompress.Avalonia"
 cp "$publish_dir/BatchCompress.Avalonia" "$stage_root/BatchCompress.Avalonia/"
 chmod +x "$stage_root/BatchCompress.Avalonia/BatchCompress.Avalonia"
 cp -R "$publish_dir/tools" "$stage_root/BatchCompress.Avalonia/tools"
+# GPT-6：Windows上传源码不保留执行位，所有目标架构的随包工具必须显式赋权。
+chmod +x "$stage_root/BatchCompress.Avalonia/$sevenzip_rel"
+if [[ "$no_rar" == 0 ]]; then
+  chmod +x "$stage_root/BatchCompress.Avalonia/tools/rarLinux/rar" "$stage_root/BatchCompress.Avalonia/tools/rarLinux/unrar"
+fi
 if [[ "$no_rar" == 1 ]]; then
   rm -rf "$stage_root/BatchCompress.Avalonia/tools/rarLinux"
   if [[ "$arch" == "x64" ]]; then

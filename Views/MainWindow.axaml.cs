@@ -39,9 +39,12 @@ public partial class MainWindow : Window
     private bool _closeDialogOpen;
     // WorkBuddy, 2026-11-16：批次 25（P2）——窗口状态读写收敛到 WindowStateService，
     // 设置文件路径与 JSON 字段保持不变，视图只负责采集当前尺寸与位置。
-    private readonly WindowStateService _windowStateService = new();
-    public MainWindow()
+    private readonly WindowStateService _windowStateService;
+    public MainWindow() : this(null) { }
+
+    public MainWindow(WindowStateService? windowStateService)
     {
+        _windowStateService = windowStateService ?? new WindowStateService();
         InitializeComponent();
         _lastNormalWidth = Width;
         _lastNormalHeight = Height;
