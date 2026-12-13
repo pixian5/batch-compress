@@ -121,24 +121,49 @@ internal sealed class CompressionOutputTransaction : IDisposable
                 if (Directory.Exists(output)) continue;
                 File.Delete(output);
             }
+            // 新结果清理完成后先持久化阶段，重启不能再把已恢复的旧文件当作新结果删除。
+            SetState("restoring");
         }
 
-        if (_journal.State is "writing" or "backing-up")
+        if (_journal.State is "restoring" or "backing-up")
         {
+            if (_journal.RestoreId is null) { _journal.RestoreId = Guid.NewGuid().ToString("N"); Save(); }
             foreach (var name in _journal.OriginalNames)
             {
                 var original = Path.Combine(_directory, name);
                 var backup = original + OutputBackupRecovery.BackupSuffix;
-                if (!File.Exists(backup)) continue; // 备份阶段中断，尚未移动的旧卷仍在原位。
+                if (!File.Exists(backup))
+                {
+                    if (_journal.State == "restoring") throw new IOException($"恢复阶段缺少旧包备份：{backup}");
+                    continue; // 备份阶段中断，尚未移动的旧卷仍在原位。
+                }
                 // 发布前同名路径可能被另一进程抢占。只允许重试已经恢复的相同字节，
                 // 不能为恢复旧包覆盖另一个进程刚写入的文件；备份与工作区留待检查。
-                if (_journal.StagingDirectory is not null &&
-                    (File.Exists(original) || Directory.Exists(original)) && !SameContent(original, backup))
+                if (_journal.StagingDirectory is not null && (File.Exists(original) || Directory.Exists(original)))
+                {
+                    if (SameContent(original, backup)) continue;
                     throw new IOException($"归档恢复目标被其他内容占用，已保留目标、备份与工作区：{original}");
+                }
                 // 直到 rolled-back 状态持久化之前保留备份，恢复中再次中断也能安全重试。
-                File.Copy(backup, original, overwrite: true);
-                using var restored = new FileStream(original, FileMode.Open, FileAccess.Write, FileShare.Read);
-                restored.Flush(flushToDisk: true);
+                var temporary = original + ".batchcompress-restore-" + _journal.RestoreId;
+                if (File.Exists(temporary)) File.Delete(temporary);
+                _trace?.Invoke($"恢复副本开始复制：{temporary}");
+                using (var source = new FileStream(backup, FileMode.Open, FileAccess.Read, FileShare.Read))
+                using (var restored = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                {
+                    var buffer = new byte[81920];
+                    int count;
+                    while ((count = source.Read(buffer)) > 0)
+                    {
+                        restored.Write(buffer, 0, count);
+                        _trace?.Invoke($"恢复副本复制进度：{temporary}；字节：{restored.Position}");
+                    }
+                    restored.Flush(true);
+                }
+                _trace?.Invoke($"恢复副本已落盘：{temporary}");
+                // 私有目录事务必须拒绝外部占用；旧版无目录的记录按既有逻辑覆盖已知残片。
+                File.Move(temporary, original, overwrite: _journal.StagingDirectory is null);
+                _trace?.Invoke($"恢复副本已发布：{original}");
             }
 
             SetState("rolled-back");
@@ -170,7 +195,11 @@ internal sealed class CompressionOutputTransaction : IDisposable
         try
         {
             foreach (var name in _journal.OriginalNames)
+            {
                 File.Delete(Path.Combine(_directory, name) + OutputBackupRecovery.BackupSuffix);
+                if (_journal.RestoreId is not null)
+                    File.Delete(Path.Combine(_directory, name) + ".batchcompress-restore-" + _journal.RestoreId);
+            }
             File.Delete(_journalPath);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
@@ -257,7 +286,8 @@ internal sealed class CompressionOutputTransaction : IDisposable
             journal.OriginalNames.Any(name => !IsFileName(name)) ||
             journal.OriginalNames.Length == 0 && journal.OutputNames is not { Length: > 0 } ||
             journal.OutputNames is not null && journal.OutputNames.Any(name => !IsFileName(name)) ||
-            journal.State is not ("backing-up" or "writing" or "committed" or "rolled-back") ||
+            journal.State is not ("backing-up" or "writing" or "restoring" or "committed" or "rolled-back") ||
+            journal.RestoreId is not null && !Guid.TryParseExact(journal.RestoreId, "N", out _) ||
             !string.Equals(Path.GetFileName(path), journal.OutputName + JournalSuffix, StringComparison.Ordinal))
         {
             throw new IOException($"覆盖事务记录无效，保留备份等待检查：{path}");
@@ -292,6 +322,7 @@ internal sealed class CompressionOutputTransaction : IDisposable
         public string[] OriginalNames { get; set; } = [];
         public string[]? OutputNames { get; set; }
         public string? StagingDirectory { get; set; }
+        public string? RestoreId { get; set; }
         public string State { get; set; } = "backing-up";
     }
 }

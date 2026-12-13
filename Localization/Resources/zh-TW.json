@@ -395,6 +395,7 @@
     "ShowPassword": "顯示密碼",
     "TooltipShowCustomPassword": "切換自訂密碼的明文顯示或遮罩隱藏",
     "PostProcessSkippedUpdate": "更新成功，但僅更新較新檔案可能略過目前內容，無法確認來源已全部收入，已保留來源並禁止刪除或移動。",
-    "UpdateVolumeUnsupported": "不支援更新既有分卷或將既有封存檔更新為分卷，來源和原封存檔已保留。請使用覆寫模式重新建立封存檔。"
+    "UpdateVolumeUnsupported": "不支援更新既有分卷或將既有封存檔更新為分卷，來源和原封存檔已保留。請使用覆寫模式重新建立封存檔。",
+    "PostProcessVerificationFailed": "來源後處理驗證未通過，來源已保留：{0}"
   }
 }

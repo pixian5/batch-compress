@@ -123,6 +123,7 @@ public sealed class BatchExecutionPipeline<TInput>
             cancellationToken.ThrowIfCancellationRequested();
             progressInfo.SubProgressPercent = null;
             ReportArchiveOutput(item.CommandLabel, result, progressInfo, progressSink);
+            cancellationToken.ThrowIfCancellationRequested();
 
             if (result.Success)
             {
@@ -136,7 +137,7 @@ public sealed class BatchExecutionPipeline<TInput>
 
                 // 删除/移动后处理统一下沉到 PostProcessService；失败消息逐条计数并写
                 // 警告日志，最后一条并入成功记录，与原双循环内联实现行为一致。
-                var postProcessFailures = ApplyPostProcess(item, options, result);
+                var postProcessFailures = ApplyPostProcess(item, options, result, cancellationToken);
                 var postProcessFailed = postProcessFailures.Count > 0;
                 var postProcessReason = postProcessFailures.LastOrDefault() ?? string.Empty;
                 foreach (var failure in postProcessFailures)
@@ -316,6 +317,7 @@ public sealed class BatchExecutionPipeline<TInput>
                         progressInfo.SubProgressPercent = null;
                         ReportArchiveOutput(item.CommandLabel, result, progressInfo, progress);
                     }
+                    cancellationToken.ThrowIfCancellationRequested();
 
                     // —— 完成段：测量与后处理文件操作在锁外，统计与消息回写回锁内。 ——
                     if (result.Success)
@@ -328,7 +330,7 @@ public sealed class BatchExecutionPipeline<TInput>
                         }
 
                         var measuredBytes = _adapter.MeasuredBytes(item, sizeBefore);
-                        var postProcessFailures = ApplyPostProcess(item, options, result);
+                        var postProcessFailures = ApplyPostProcess(item, options, result, cancellationToken);
 
                         // GLM-5.3, 2026-11-04：批次 7——完成消息在锁外预构建：
                         // 字符串格式化不依赖共享状态，锁内只做统计回写与快照上报；
@@ -431,8 +433,10 @@ public sealed class BatchExecutionPipeline<TInput>
     private IReadOnlyList<string> ApplyPostProcess(
         PreparedBatchItem item,
         BatchOperationOptions options,
-        ArchiveResult result)
+        ArchiveResult result,
+        CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         var request = _adapter.BuildPostProcessRequest(item, options);
         if (result.SourcePreservationReason is { Length: > 0 } preservationReason)
         {
@@ -442,7 +446,7 @@ public sealed class BatchExecutionPipeline<TInput>
         }
         if (!result.HasWarnings)
         {
-            return _postProcessService.Apply(request);
+            return _postProcessService.Apply(request, cancellationToken);
         }
 
         if (request.Mode == PostProcessMode.None || request.Targets.Count == 0)

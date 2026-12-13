@@ -368,6 +368,18 @@ public class BatchOperationService
         Log(LogLevel.Information, $"Starting batch compression of {sourcePaths.Count} items");
         Log(LogLevel.Information, $"Output path: {options.OutputPath}");
         Log(LogLevel.Information, $"Extension: {options.Extension}, Compression level: {options.CompressionLevel}");
+        // 后处理崩溃可能使原来源暂存在已登记目录。先归还缺失来源，再建立本批次保护快照。
+        await Task.Run(() =>
+        {
+            foreach (var source in sourcePaths)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (!File.Exists(source) && !Directory.Exists(source))
+                    CompressionWorkspaceRegistration.Recover(CompressionItemAdapter.BuildOutputPath(options.OutputPath,
+                        SourceCollector.NormalizePath(source), ArchiveFormatCatalog.Normalize(options.Extension)),
+                        message => Log(LogLevel.Warning, message), null, cancellationToken);
+            }
+        }, cancellationToken).ConfigureAwait(false);
 
         // 不可创建格式直接计一条失败并返回：不进循环、不触发关机。
         var normalizedFormat = ArchiveFormatCatalog.Normalize(options.Extension);

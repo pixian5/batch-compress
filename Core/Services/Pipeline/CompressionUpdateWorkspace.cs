@@ -14,6 +14,7 @@ internal sealed class CompressionUpdateWorkspace : IDisposable
     private readonly Action<string> _warn;
     private readonly string? _temporaryDirectory;
     private bool _preserve;
+    private readonly CompressionWorkspaceRegistration _registration;
     public string OutputPath { get; }
     public string TemporaryDirectory => _temporaryDirectory ?? _directory;
 
@@ -22,18 +23,16 @@ internal sealed class CompressionUpdateWorkspace : IDisposable
         _warn = warn;
         var parent = Path.GetDirectoryName(Path.GetFullPath(outputPath))!;
         _directory = Path.Combine(parent, ".batchcompress-update-" + Guid.NewGuid().ToString("N"));
-        ApplicationDataDirectory.CreatePrivate(_directory);
         OutputPath = Path.Combine(_directory, Path.GetFileName(outputPath));
+        if (!string.IsNullOrWhiteSpace(temporaryRoot) && !VolumeAwarePathComparer.Instance.Equals(Path.GetFullPath(temporaryRoot), parent))
+            _temporaryDirectory = Path.Combine(Path.GetFullPath(temporaryRoot), ".batchcompress-temp-" + Guid.NewGuid().ToString("N"));
+        _registration = new CompressionWorkspaceRegistration(outputPath, _directory, _temporaryDirectory);
         try
         {
-            if (!string.IsNullOrWhiteSpace(temporaryRoot) && !VolumeAwarePathComparer.Instance.Equals(
-                    Path.GetFullPath(temporaryRoot), parent))
-            {
-                _temporaryDirectory = Path.Combine(Path.GetFullPath(temporaryRoot), ".batchcompress-temp-" + Guid.NewGuid().ToString("N"));
-                ApplicationDataDirectory.CreatePrivate(_temporaryDirectory);
-            }
+            ApplicationDataDirectory.CreatePrivate(_directory);
+            if (_temporaryDirectory is not null) ApplicationDataDirectory.CreatePrivate(_temporaryDirectory);
         }
-        catch { Directory.Delete(_directory, true); throw; }
+        catch { Dispose(); throw; }
     }
 
     public async Task CopyInputsAsync(IEnumerable<string> originals, CancellationToken token)
@@ -92,14 +91,18 @@ internal sealed class CompressionUpdateWorkspace : IDisposable
 
     public void Dispose()
     {
-        if (_temporaryDirectory is not null) Cleanup(_temporaryDirectory);
-        if (_preserve) return;
-        Cleanup(_directory);
+        try
+        {
+            if (_temporaryDirectory is not null) Cleanup(_temporaryDirectory);
+            if (_preserve) { _registration.Preserve(); return; }
+            Cleanup(_directory);
+        }
+        finally { _registration.Dispose(); }
     }
 
     private void Cleanup(string directory)
     {
-        try { Directory.Delete(directory, recursive: true); }
+        try { if (Directory.Exists(directory)) Directory.Delete(directory, recursive: true); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             _warn($"清理归档任务私有目录失败，保留目录供排查：{directory}。{ex.Message}");

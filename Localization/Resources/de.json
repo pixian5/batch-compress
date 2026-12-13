@@ -395,6 +395,7 @@
     "ShowPassword": "Anzeigen",
     "TooltipShowCustomPassword": "Klartextanzeige oder Maskierung des benutzerdefinierten Passworts umschalten",
     "PostProcessSkippedUpdate": "Aktualisierung erfolgreich. Da nur neuere Dateien aktualisiert werden, können aktuelle Inhalte fehlen. Die vollständige Aufnahme ist unbestätigt; die Quelle bleibt erhalten und wird weder gelöscht noch verschoben.",
-    "UpdateVolumeUnsupported": "Geteilte Archive können nicht aktualisiert und vorhandene Archive nicht in Teile umgewandelt werden. Quelle und Originalarchiv bleiben erhalten. Verwenden Sie den Überschreibmodus."
+    "UpdateVolumeUnsupported": "Geteilte Archive können nicht aktualisiert und vorhandene Archive nicht in Teile umgewandelt werden. Quelle und Originalarchiv bleiben erhalten. Verwenden Sie den Überschreibmodus.",
+    "PostProcessVerificationFailed": "Die Prüfung vor der Quellnachbearbeitung ist fehlgeschlagen; die Quelle bleibt erhalten: {0}"
   }
 }

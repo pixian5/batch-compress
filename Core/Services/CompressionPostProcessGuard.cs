@@ -1,0 +1,128 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Security.Cryptography;
+using System.Threading;
+using System.Threading.Tasks;
+using BatchCompress.Avalonia.Localization;
+
+namespace BatchCompress.Avalonia.Core.Services;
+
+// GPT-6：来源先隔离，再验证；产物以只读独占写/删的句柄保护到后处理结束。
+internal sealed class CompressionPostProcessGuard(string source, string output,
+    CompressionSourceSnapshot snapshot, Action<string> warn)
+{
+    private readonly Dictionary<string, string> _outputHashes = new(StringComparer.Ordinal);
+
+    internal async Task CaptureOutputsAsync(string stagedOutput, CancellationToken token)
+    {
+        foreach (var file in ArchiveVolumeResolver.ResolveOutputFiles(stagedOutput))
+        {
+            await using var stream = File.OpenRead(file);
+            _outputHashes[Path.GetFileName(file)] = Convert.ToHexString(await SHA256.HashDataAsync(stream, token).ConfigureAwait(false));
+        }
+    }
+
+    internal IReadOnlyList<string> Apply(PostProcessRequest request, CancellationToken token)
+    {
+        var locks = new List<WindowsProtectedFile>();
+        string? quarantine = null;
+        var moved = false;
+        var succeeded = false;
+        var root = "";
+        CompressionWorkspaceRegistration? registration = null;
+        try
+        {
+            token.ThrowIfCancellationRequested();
+            // 本轮仅有Windows句柄删除验收；其他宿主保留来源并明确报告，不走未经验证的裸删除。
+            if (!OperatingSystem.IsWindows()) return Fail("当前平台尚未支持受保护的来源后处理。");
+            var outputs = ArchiveVolumeResolver.ResolveOutputFiles(output);
+            if (_outputHashes.Count == 0 || outputs.Count != _outputHashes.Count) return Fail("已发布归档组缺失或发生变化。");
+            foreach (var file in outputs)
+            {
+                token.ThrowIfCancellationRequested();
+                var guard = new WindowsProtectedFile(file, false, false); locks.Add(guard);
+                if (!_outputHashes.TryGetValue(Path.GetFileName(file), out var hash) || Hash(guard.Stream!, token) != hash)
+                    return Fail("已发布归档内容发生变化。");
+            }
+            var moveTarget = Path.Combine(Path.GetDirectoryName(source)!, request.ProcessedFolderName, Path.GetFileName(source));
+            if (request.Mode == PostProcessMode.Move && (File.Exists(moveTarget) || Directory.Exists(moveTarget)))
+                return [string.Format(LocalizationService.Instance.Strings.PostProcessMoveTargetExists, request.ItemLabel, moveTarget)];
+            quarantine = Path.Combine(Path.GetDirectoryName(source)!, ".batchcompress-source-" + Guid.NewGuid().ToString("N"));
+            registration = new CompressionWorkspaceRegistration(output, quarantine, originalSource: source);
+            ApplicationDataDirectory.CreatePrivate(quarantine);
+            root = Path.Combine(quarantine, Path.GetFileName(source));
+            token.ThrowIfCancellationRequested();
+            Move(source, root); moved = true;
+            var actual = CompressionSourceSnapshot.Enumerate(root).ToDictionary(path => Path.GetRelativePath(root, path) == "." ? "" : Path.GetRelativePath(root, path), StringComparer.Ordinal);
+            if (actual.Count != snapshot.Entries.Count) return Fail("来源成员已变化。");
+            var sourceLocks = new List<(string Relative, bool Directory, WindowsProtectedFile Handle)>();
+            foreach (var entry in snapshot.Entries)
+            {
+                token.ThrowIfCancellationRequested();
+                if (!actual.TryGetValue(entry.RelativePath, out var path) ||
+                    File.GetAttributes(path).HasFlag(FileAttributes.ReparsePoint) || Directory.Exists(path) != entry.IsDirectory)
+                    return Fail("来源路径或类型已变化。");
+                var guard = new WindowsProtectedFile(path, entry.IsDirectory, request.Mode == PostProcessMode.Delete);
+                locks.Add(guard); sourceLocks.Add((entry.RelativePath, entry.IsDirectory, guard));
+                if (!entry.IsDirectory && Hash(guard.Stream!, token) != entry.Hash) return Fail("来源内容已变化，未归档的新内容已保留。");
+            }
+            token.ThrowIfCancellationRequested();
+            if (request.Mode == PostProcessMode.Move)
+            {
+                // 已隔离来源关闭验证句柄后整体移动；原路径出现的新文件不会被移动。
+                foreach (var entry in sourceLocks) { entry.Handle.Dispose(); locks.Remove(entry.Handle); }
+                Directory.CreateDirectory(Path.GetDirectoryName(moveTarget)!);
+                token.ThrowIfCancellationRequested();
+                Move(root, moveTarget); moved = false;
+            }
+            else
+            {
+                // 进入不可逆阶段后逐目标检查取消，若中途取消则恢复剩余来源，完整冻结版本仍在归档内。
+                foreach (var entry in sourceLocks.OrderBy(entry => entry.Directory).ThenByDescending(entry => entry.Relative.Length))
+                {
+                    token.ThrowIfCancellationRequested();
+                    entry.Handle.Delete(); entry.Handle.Dispose(); locks.Remove(entry.Handle);
+                }
+                moved = false;
+            }
+            succeeded = true;
+            return [];
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
+        catch (Exception ex) { return Fail(ex.Message); }
+        finally
+        {
+            foreach (var handle in locks) handle.Dispose();
+            if (moved)
+            {
+                try
+                {
+                    if (File.Exists(source) || Directory.Exists(source)) warn($"来源原路径被占用，保留隔离副本：{root}");
+                    else Move(root, source);
+                }
+                catch (Exception ex) { warn($"恢复来源位置失败，内容仍保留在：{root}；{ex.Message}"); }
+            }
+            if (quarantine is not null && Directory.Exists(quarantine) && !Directory.EnumerateFileSystemEntries(quarantine).Any()) Directory.Delete(quarantine);
+            registration?.Dispose();
+            if (succeeded) warn($"来源后处理已验证归档组与冻结内容：{source}");
+        }
+    }
+
+    private IReadOnlyList<string> Fail(string detail)
+    {
+        var message = string.Format(LocalizationService.Instance.Strings.PostProcessVerificationFailed, detail);
+        warn($"{source}：{message}");
+        return [message];
+    }
+    private static string Hash(Stream stream, CancellationToken token)
+    {
+        using var digest = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        var buffer = new byte[81920];
+        int count;
+        while ((count = stream.Read(buffer)) > 0) { token.ThrowIfCancellationRequested(); digest.AppendData(buffer, 0, count); }
+        return Convert.ToHexString(digest.GetHashAndReset());
+    }
+    private static void Move(string from, string to) { if (Directory.Exists(from)) Directory.Move(from, to); else File.Move(from, to); }
+}

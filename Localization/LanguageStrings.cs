@@ -507,4 +507,5 @@ public class LanguageStrings : INotifyPropertyChanged
     // GPT-6：工具成功与来源删除资格分开，分卷更新不交给不支持安全更新的后端。
     public string PostProcessSkippedUpdate { get; set; } = "更新成功，但仅更新较新文件可能跳过当前内容，无法确认来源已全部收入，已保留来源并禁止删除或移动。";
     public string UpdateVolumeUnsupported { get; set; } = "不支持更新已有分卷或将已有归档更新为分卷，来源和原归档已保留。请使用覆盖模式重新创建归档。";
+    public string PostProcessVerificationFailed { get; set; } = "来源后处理验证未通过，来源已保留：{0}";
 }

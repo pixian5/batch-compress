@@ -30,6 +30,8 @@ internal sealed class PreparedCompressionItem : PreparedBatchItem
     public CompressionOutputTransaction? OutputTransaction { get; set; }
     public bool CleanupCompleted { get; set; }
     public bool ExecutionStarted { get; set; }
+    public bool RequiresSourceProtection { get; init; }
+    public CompressionPostProcessGuard? PostProcessGuard { get; set; }
 
     public override string BuildFailedLogMessage(string? errorMessage) =>
         $"Compression failed: {DisplayName} - {errorMessage}";
@@ -193,7 +195,8 @@ internal sealed class CompressionItemAdapter : IBatchItemAdapter<string>
             CommandLabel = L.CompressionCommandLabel,
             SourcePath = sourcePath,
             OutputPath = outputPath,
-            StagingDirectory = stagingDirectory
+            StagingDirectory = stagingDirectory,
+            RequiresSourceProtection = options.DeleteSourceAfter || options.MoveSourceAfter
         });
     }
 
@@ -209,6 +212,8 @@ internal sealed class CompressionItemAdapter : IBatchItemAdapter<string>
             // 只恢复当前归档组，无关坏记录不再阻断同目录任务。
             OutputBackupRecovery.RecoverDirectory(Path.GetDirectoryName(prepared.OutputPath)!, _protectedSources,
                 prepared.OutputPath, message => Log(LogLevel.Warning, message));
+            CompressionWorkspaceRegistration.Recover(prepared.OutputPath, message => Log(LogLevel.Warning, message),
+                _protectedSources, cancellationToken);
             // GPT-6, 2026-12-12：输出主文件暂时不存在也可能有覆盖任务在途，先锁定后再读取归档组。
             outputTransaction.LockOutput(recoverPending: true, protection: _protectedSources);
             _protectedSources?.EnsureOutputSafe(prepared.OutputPath);
@@ -280,11 +285,31 @@ internal sealed class CompressionItemAdapter : IBatchItemAdapter<string>
         if (updating) await workspace.CopyInputsAsync(originals, cancellationToken).ConfigureAwait(false);
         // 更新会替换唯一旧归档，真实引擎必须完成完整性校验后才能发布。
         if (updating) item.Options.TestArchive = true;
-        var result = await _archiveEngine.CompressAsync(item.SourcePath, workspace.OutputPath,
+        var input = item.SourcePath;
+        if (item.RequiresSourceProtection && !updating)
+        {
+            CompressionSourceSnapshot snapshot;
+            try
+            {
+                snapshot = await CompressionSourceSnapshot.CopyAsync(item.SourcePath,
+                    Path.Combine(Path.GetDirectoryName(workspace.OutputPath)!, "inputs"), cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                Log(LogLevel.Warning, $"来源冻结失败，未归档且保留来源：{item.SourcePath}；{ex.Message}");
+                return new ArchiveResult { Success = false, ExitCode = -5, ErrorMessage = ex.Message };
+            }
+            item.PostProcessGuard = new CompressionPostProcessGuard(item.SourcePath, item.OutputPath,
+                snapshot, message => Log(LogLevel.Warning, message));
+            input = snapshot.Path;
+        }
+        var result = await _archiveEngine.CompressAsync(input, workspace.OutputPath,
             item.Options, cancellationToken).ConfigureAwait(false);
         cancellationToken.ThrowIfCancellationRequested();
         if (result.Success)
         {
+            if (item.PostProcessGuard is not null)
+                await item.PostProcessGuard.CaptureOutputsAsync(workspace.OutputPath, cancellationToken).ConfigureAwait(false);
             _protectedSources?.EnsureOutputSafe(item.OutputPath);
             await workspace.PublishAsync(item.OutputPath, transaction, _protectedSources, cancellationToken).ConfigureAwait(false);
             Log(LogLevel.Debug, $"压缩私有结果发布完成：{item.OutputPath}");
@@ -318,7 +343,7 @@ internal sealed class CompressionItemAdapter : IBatchItemAdapter<string>
             "【已压缩】",
             L.PostProcessItemCompressionSource,
             PostProcessItemKind.CompressionSource,
-            PreflightWholeGroup: false);
+            PreflightWholeGroup: false) { Guard = prepared.PostProcessGuard };
     }
 
     /// <summary>按执行器的统一命名规则计算输出路径，不创建目录。</summary>

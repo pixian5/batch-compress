@@ -27,6 +27,10 @@ internal static partial class Program
         }
         if (args is ["--boundary-compression-crash", var compressionFixture, var compressionPhase])
             return BoundaryCompressionCrash(compressionFixture, compressionPhase);
+        if (args is ["--exercise-protected-restore", var restoreFixture, var restorePhase])
+            return ExerciseProtectedRestore(restoreFixture, restorePhase);
+        if (args is ["--exercise-workspace-crash", var workspaceFixture, var workspaceKind])
+            return ExerciseWorkspaceCrash(workspaceFixture, workspaceKind);
 
         var tests = new (string Name, Func<Task> Run)[]
         {
@@ -218,7 +222,12 @@ internal static partial class Program
             ("压缩卷组切换与更新限制", TestCompressionVolumeChangesAndLimits),
             ("压缩恢复范围与进程中断", TestCompressionRecoveryScopeAndCrash),
             ("预检索引性能与及时取消", TestPreflightIndexesAndCancellation),
-            ("预检索引保留原有碰撞规则", TestPreflightIndexPreservesCollisionRules)
+            ("预检索引保留原有碰撞规则", TestPreflightIndexPreservesCollisionRules),
+            ("冻结来源保护修改及丢失产物", TestSourceSnapshotProtectsChangedContent),
+            ("命令结果取消保留来源", TestCommandOutputCancellationKeepsSources),
+            ("后处理每目标取消检查", TestPostProcessChecksEachTargetCancellation),
+            ("原子归档恢复中断重试", TestAtomicCompressionRestoreRetry),
+            ("已登记工作区崩溃回收", TestRegisteredWorkspaceCrashRecovery)
         };
 
         // GLM-5.3, 2026-11-03：跑完全部测试后统一输出失败汇总，CI 中一次可见所有失败项；

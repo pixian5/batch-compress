@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Threading;
 using BatchCompress.Avalonia.Localization;
 using Microsoft.Extensions.Logging;
 
@@ -39,7 +40,11 @@ public sealed record PostProcessRequest(
     string ProcessedFolderName,
     string ItemLabel,
     PostProcessItemKind ItemKind,
-    bool PreflightWholeGroup);
+    bool PreflightWholeGroup)
+{
+    // GPT-6：压缩的来源/产物验证和安全暂存由专用保护器执行，禁止先验证再裸删原路径。
+    internal CompressionPostProcessGuard? Guard { get; init; }
+}
 
 /// <summary>
 /// GLM-5.3, 2026-11-04：后处理策略服务。统一执行压缩源与解压归档的删除/移动后处理，
@@ -58,21 +63,25 @@ public sealed class PostProcessService
     // 后处理失败消息跟随当前界面语言，与 BatchOperationService 的报告口径一致。
     private static LanguageStrings L => LocalizationService.Instance.Strings;
 
-    public IReadOnlyList<string> Apply(PostProcessRequest request)
+    public IReadOnlyList<string> Apply(PostProcessRequest request, CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         var failures = new List<string>();
         if (request.Mode == PostProcessMode.None || request.Targets.Count == 0)
         {
             return failures;
         }
+        if (request.Guard is not null) return request.Guard.Apply(request, cancellationToken);
 
         if (request.Mode == PostProcessMode.Delete)
         {
             foreach (var target in request.Targets)
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 try
                 {
                     Log(LogLevel.Debug, $"Post-process deleting: {target}");
+                    cancellationToken.ThrowIfCancellationRequested();
                     if (Directory.Exists(target))
                     {
                         Directory.Delete(target, true);
@@ -82,6 +91,7 @@ public sealed class PostProcessService
                         File.Delete(target);
                     }
                 }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
                 catch (Exception ex)
                 {
                     // 失败词条沿用双循环时期的差异：压缩源用 PostProcessDeleteSourceFailed，
@@ -114,6 +124,7 @@ public sealed class PostProcessService
 
         foreach (var target in request.Targets)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             var targetPath = BuildMoveTarget(target, request.ProcessedFolderName);
             try
             {
@@ -124,11 +135,13 @@ public sealed class PostProcessService
                 }
 
                 Log(LogLevel.Debug, $"Post-process moving: {target} -> {targetPath}");
+                cancellationToken.ThrowIfCancellationRequested();
                 if (!TryMoveWithoutOverwrite(target, targetPath, request.ItemLabel, out var moveFailure))
                 {
                     failures.Add(moveFailure);
                 }
             }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
             catch (Exception ex)
             {
                 // 外层只覆盖目录创建等基础设施异常；移动自身的失败已在 TryMoveWithoutOverwrite 内本地化。
