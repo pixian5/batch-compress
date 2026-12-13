@@ -20,6 +20,13 @@ internal static partial class Program
             return InterruptExtractionFixture(fixture, phase);
         if (args is ["--exercise-data-directory", var dataFixture, var dataScenario])
             return await ExerciseDataDirectory(dataFixture, dataScenario);
+        if (args is ["--boundary-write-unrelated", var unrelatedPath])
+        {
+            File.WriteAllText(unrelatedPath, "另一个进程创建的无关文件");
+            return 0;
+        }
+        if (args is ["--boundary-compression-crash", var compressionFixture, var compressionPhase])
+            return BoundaryCompressionCrash(compressionFixture, compressionPhase);
 
         var tests = new (string Name, Func<Task> Run)[]
         {
@@ -204,7 +211,14 @@ internal static partial class Program
             ("更新归档私有副本事务保护", TestCompressionUpdateTransactionSafety),
             ("Linux干净用户数据目录初始化", TestCleanLinuxDataDirectory),
             ("活动日志共享读取与诊断导出", TestDiagnosticsReadsActiveLog),
-            ("压缩更新发布中断后重启恢复", TestCompressionUpdateRestartRecovery)
+            ("压缩更新发布中断后重启恢复", TestCompressionUpdateRestartRecovery),
+            ("更新成功后仍保护未验证来源", TestUpdateRetainsUnverifiedSources),
+            ("压缩清理只拥有私有工作区", TestCompressionCleanupOwnsOnlyWorkspace),
+            ("最终取消阻止关机", TestFinalCancellationBlocksShutdown),
+            ("压缩卷组切换与更新限制", TestCompressionVolumeChangesAndLimits),
+            ("压缩恢复范围与进程中断", TestCompressionRecoveryScopeAndCrash),
+            ("预检索引性能与及时取消", TestPreflightIndexesAndCancellation),
+            ("预检索引保留原有碰撞规则", TestPreflightIndexPreservesCollisionRules)
         };
 
         // GLM-5.3, 2026-11-03：跑完全部测试后统一输出失败汇总，CI 中一次可见所有失败项；
@@ -251,8 +265,11 @@ internal static partial class Program
 
     private sealed class TestArchiveEngine : IArchiveEngine
     {
-        public Task<ArchiveResult> CompressAsync(string input, string output, ArchiveOptions options, CancellationToken cancellationToken = default) =>
-            Task.FromResult(new ArchiveResult { Success = true });
+        public Task<ArchiveResult> CompressAsync(string input, string output, ArchiveOptions options, CancellationToken cancellationToken = default)
+        {
+            if (Path.IsPathFullyQualified(output)) File.WriteAllText(output, "测试归档结果");
+            return Task.FromResult(new ArchiveResult { Success = true });
+        }
 
         public Task<ArchiveResult> ExtractAsync(string archivePath, string outputDir, ArchiveOptions options, CancellationToken cancellationToken = default) =>
             Task.FromResult(new ArchiveResult { Success = true });
@@ -303,6 +320,7 @@ internal static partial class Program
                     Directory.CreateDirectory(Path.GetDirectoryName(output) ?? ".");
                     File.WriteAllBytes(output, new byte[1024 * 1024]);
                 }
+                else File.WriteAllBytes(output, []);
 
                 return new ArchiveResult { Success = true };
             }
@@ -496,6 +514,7 @@ internal static partial class Program
             CompressionCalls++;
             LastOptions = options;
             LastCompressionOutput = output;
+            if (Path.IsPathFullyQualified(output)) File.WriteAllText(output, "测试归档结果");
             return Task.FromResult(new ArchiveResult { Success = true });
         }
 
@@ -559,6 +578,7 @@ internal static partial class Program
                 Directory.CreateDirectory(Path.GetDirectoryName(output) ?? ".");
                 File.WriteAllBytes(output, new byte[OutputBytesPerFile]);
             }
+            else File.WriteAllBytes(output, []);
 
             return new ArchiveResult { Success = true };
         }
@@ -609,12 +629,15 @@ internal static partial class Program
             string input,
             string output,
             ArchiveOptions options,
-            CancellationToken cancellationToken = default) =>
-            Task.FromResult(new ArchiveResult
+            CancellationToken cancellationToken = default)
+        {
+            File.WriteAllText(output, "测试命令日志归档");
+            return Task.FromResult(new ArchiveResult
             {
                 Success = true,
                 CommandLine = $"rar a -psecret password \"{output}\" \"{input}\""
             });
+        }
 
         public Task<ArchiveResult> ExtractAsync(
             string archivePath,

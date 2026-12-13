@@ -1,9 +1,9 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
-using BatchCompress.Avalonia.Core.Interfaces;
 
 namespace BatchCompress.Avalonia.Core.Services.Pipeline;
 
@@ -12,15 +12,28 @@ internal sealed class CompressionUpdateWorkspace : IDisposable
 {
     private readonly string _directory;
     private readonly Action<string> _warn;
+    private readonly string? _temporaryDirectory;
+    private bool _preserve;
     public string OutputPath { get; }
+    public string TemporaryDirectory => _temporaryDirectory ?? _directory;
 
-    public CompressionUpdateWorkspace(string outputPath, Action<string> warn)
+    public CompressionUpdateWorkspace(string outputPath, Action<string> warn, string? temporaryRoot = null)
     {
         _warn = warn;
         var parent = Path.GetDirectoryName(Path.GetFullPath(outputPath))!;
         _directory = Path.Combine(parent, ".batchcompress-update-" + Guid.NewGuid().ToString("N"));
         ApplicationDataDirectory.CreatePrivate(_directory);
         OutputPath = Path.Combine(_directory, Path.GetFileName(outputPath));
+        try
+        {
+            if (!string.IsNullOrWhiteSpace(temporaryRoot) && !VolumeAwarePathComparer.Instance.Equals(
+                    Path.GetFullPath(temporaryRoot), parent))
+            {
+                _temporaryDirectory = Path.Combine(Path.GetFullPath(temporaryRoot), ".batchcompress-temp-" + Guid.NewGuid().ToString("N"));
+                ApplicationDataDirectory.CreatePrivate(_temporaryDirectory);
+            }
+        }
+        catch { Directory.Delete(_directory, true); throw; }
     }
 
     public async Task CopyInputsAsync(IEnumerable<string> originals, CancellationToken token)
@@ -42,28 +55,54 @@ internal sealed class CompressionUpdateWorkspace : IDisposable
         }
     }
 
-    public async Task PublishAsync(string destination, ProtectedCompressionSources? protection, CancellationToken token)
+    public Task PublishAsync(string destination, CompressionOutputTransaction transaction,
+        ProtectedCompressionSources? protection, CancellationToken token)
     {
-        using var transaction = new ExtractionOutputTransaction(Path.GetDirectoryName(destination)!, _warn,
-            protectedCompressionSources: protection);
         var files = ArchiveVolumeResolver.ResolveOutputFiles(OutputPath);
-        if (files.Count == 0) throw new IOException("归档工具报告更新成功但没有生成结果，原包已保留。");
-        foreach (var file in files)
+        if (files.Count == 0) throw new IOException("归档工具报告成功但没有生成结果，来源及原包已保留。");
+        // GPT-6：先确定发布成员，再备份旧组。旧卷退休和新卷发布共用持久事务。
+        var originals = ArchiveVolumeResolver.ResolveOutputFiles(destination);
+        foreach (var path in originals) protection?.EnsureUnprotected(path);
+        foreach (var path in files)
         {
-            token.ThrowIfCancellationRequested();
-            var target = Path.Combine(Path.GetDirectoryName(destination)!, Path.GetFileName(file));
-            protection?.EnsureUnprotected(target);
-            File.Move(file, Path.Combine(transaction.StagingDirectory, Path.GetFileName(file)));
+            protection?.EnsureUnprotected(Path.Combine(Path.GetDirectoryName(destination)!, Path.GetFileName(path)));
+            if (Directory.Exists(Path.Combine(Path.GetDirectoryName(destination)!, Path.GetFileName(path))))
+                throw new IOException($"归档发布目标是目录，来源及原包已保留：{Path.GetFileName(path)}");
         }
-        await transaction.CommitAsync(ExistingFileMode.Overwrite, false, token).ConfigureAwait(false);
+        try
+        {
+            transaction.Begin(originals, files.Select(path => Path.GetFileName(path)), _directory);
+            foreach (var file in files)
+            {
+                token.ThrowIfCancellationRequested();
+                var target = Path.Combine(Path.GetDirectoryName(destination)!, Path.GetFileName(file));
+                File.Move(file, target);
+            }
+            token.ThrowIfCancellationRequested();
+            transaction.Commit();
+        }
+        catch
+        {
+            try { transaction.Rollback(); }
+            catch { _preserve = true; throw; }
+            throw;
+        }
+        return Task.CompletedTask;
     }
 
     public void Dispose()
     {
-        try { Directory.Delete(_directory, recursive: true); }
+        if (_temporaryDirectory is not null) Cleanup(_temporaryDirectory);
+        if (_preserve) return;
+        Cleanup(_directory);
+    }
+
+    private void Cleanup(string directory)
+    {
+        try { Directory.Delete(directory, recursive: true); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            _warn($"清理归档更新副本失败，原包未受影响：{_directory}。{ex.Message}");
+            _warn($"清理归档任务私有目录失败，保留目录供排查：{directory}。{ex.Message}");
         }
     }
 }

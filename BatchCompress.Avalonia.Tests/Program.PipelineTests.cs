@@ -354,7 +354,7 @@ internal static partial class Program
                 new SnapshotProgress(snapshots), CancellationToken.None);
             AssertEqual(1, engine.CompressionInputs.Count);
             AssertEqual(1, snapshots.Last().SuccessCount);
-            Assert(!File.Exists(Path.Combine(overwriteOutput, "ow-src.rar")), "覆盖模式必须删除旧主卷");
+            AssertEqual(0L, new FileInfo(Path.Combine(overwriteOutput, "ow-src.rar")).Length);
             Assert(!File.Exists(Path.Combine(overwriteOutput, "ow-src.part1.rar")), "覆盖模式必须删除旧 part 分卷");
             Assert(!File.Exists(Path.Combine(overwriteOutput, "ow-src.r00")), "覆盖模式必须删除旧式 .r00 遗留分卷");
 

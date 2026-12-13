@@ -13,7 +13,8 @@ internal static class OutputBackupRecovery
 {
     internal const string BackupSuffix = ".batchcompress-backup";
 
-    internal static void RecoverDirectory(string directory, ProtectedCompressionSources? protection = null)
+    internal static void RecoverDirectory(string directory, ProtectedCompressionSources? protection = null,
+        string? outputPath = null, Action<string>? warn = null)
     {
         if (!Directory.Exists(directory))
         {
@@ -27,7 +28,18 @@ internal static class OutputBackupRecovery
         foreach (var journalPath in Directory.EnumerateFiles(directory,
                      "*" + CompressionOutputTransaction.JournalSuffix, SearchOption.TopDirectoryOnly).ToArray())
         {
-            hasActiveTransaction |= !CompressionOutputTransaction.Recover(journalPath, ownedBackups, protection);
+            var journalOutput = journalPath[..^CompressionOutputTransaction.JournalSuffix.Length];
+            if (outputPath is not null && !IsRelated(outputPath, journalOutput))
+            {
+                // 无关记录和备份原样保留，不解析、不恢复，也不阻断当前归档组。
+                continue;
+            }
+            try { hasActiveTransaction |= !CompressionOutputTransaction.Recover(journalPath, ownedBackups, protection); }
+            catch (System.Text.Json.JsonException ex)
+            {
+                warn?.Invoke($"压缩事务记录损坏，保留记录及备份：{journalPath}；{ex.Message}");
+                throw new IOException($"当前归档组的恢复记录损坏，来源与备份已保留：{journalPath}", ex);
+            }
         }
 
         // 存活事务的记录可能正在更新，不读取它猜测所有权；本轮暂缓旧版散落备份恢复。
@@ -36,11 +48,15 @@ internal static class OutputBackupRecovery
         {
             if (ownedBackups.Contains(backupPath)) continue;
             var originalPath = backupPath[..^BackupSuffix.Length];
+            if (outputPath is not null && !IsRelated(outputPath, originalPath)) continue;
             protection?.EnsureUnprotected(backupPath);
             protection?.EnsureUnprotected(originalPath);
             TryRecoverPair(originalPath, backupPath);
         }
     }
+
+    private static bool IsRelated(string output, string candidate) =>
+        ArchiveVolumeResolver.IsOutputMember(output, candidate) || ArchiveVolumeResolver.IsOutputMember(candidate, output);
 
     /// <summary>
     /// GPT-6, 2026-12-12：旧版无事务记录的备份无法证明是否成功，保留新文件再恢复旧副本。

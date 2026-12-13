@@ -25,9 +25,6 @@ internal sealed class PreparedCompressionItem : PreparedBatchItem
     /// <summary>附件暂存目录；无附件或附件全部存在时为 null。</summary>
     public required string? StagingDirectory { get; init; }
 
-    /// <summary>执行前已存在的输出文件集合（失败或取消时避免误删既有文件）。</summary>
-    public IReadOnlySet<string>? PreExistingOutputFiles { get; set; }
-
     // WorkBuddy, 2026-11-17：0.8.15——覆盖模式先把旧卷改名备份，成功后再删除；
     // 失败或取消时按备份路径恢复，避免新归档失败导致新旧全失。
     public CompressionOutputTransaction? OutputTransaction { get; set; }
@@ -51,9 +48,6 @@ internal sealed class CompressionItemAdapter : IBatchItemAdapter<string>
     private readonly ArchiveFormatDefinition _formatDefinition;
     private readonly ILogger? _logger;
     private readonly ProtectedCompressionSources? _protectedSources;
-    // 同一输出目录在一次批处理里只扫描一次备份残片。
-    private readonly HashSet<string> _recoveredOutputDirectories = new(VolumeAwarePathComparer.Instance);
-    private readonly object _recoveryGate = new();
 
     // 报告给界面与命令行的逐项状态消息跟随当前界面语言。
     private static LanguageStrings L => LocalizationService.Instance.Strings;
@@ -125,7 +119,6 @@ internal sealed class CompressionItemAdapter : IBatchItemAdapter<string>
         var outputDirectory = Path.GetDirectoryName(outputPath) ?? Directory.GetCurrentDirectory();
         _protectedSources?.EnsureOutputSafe(outputPath);
         Directory.CreateDirectory(outputDirectory);
-        RecoverOutputDirectoryOnce(outputDirectory);
         var outputFileName = Path.GetFileName(outputPath);
 
         // 根据用户选择处理已有输出文件。分卷输出可能没有基础文件，必须检查全部卷。
@@ -212,28 +205,35 @@ internal sealed class CompressionItemAdapter : IBatchItemAdapter<string>
         prepared.OutputTransaction = outputTransaction;
         try
         {
+            cancellationToken.ThrowIfCancellationRequested();
+            // 只恢复当前归档组，无关坏记录不再阻断同目录任务。
+            OutputBackupRecovery.RecoverDirectory(Path.GetDirectoryName(prepared.OutputPath)!, _protectedSources,
+                prepared.OutputPath, message => Log(LogLevel.Warning, message));
             // GPT-6, 2026-12-12：输出主文件暂时不存在也可能有覆盖任务在途，先锁定后再读取归档组。
-            outputTransaction.LockOutput();
+            outputTransaction.LockOutput(recoverPending: true, protection: _protectedSources);
             _protectedSources?.EnsureOutputSafe(prepared.OutputPath);
             // 更新副本共用解压发布日志，下一次压缩同样先恢复中断提交。
             using (var recovery = new ExtractionOutputTransaction(Path.GetDirectoryName(prepared.OutputPath)!,
                        message => Log(LogLevel.Warning, message), message => Log(LogLevel.Debug, message),
                        protectedCompressionSources: _protectedSources))
                 await recovery.RecoverOnlyAsync(cancellationToken).ConfigureAwait(false);
-            var preExistingFiles = SnapshotOutputFiles(prepared.OutputPath);
-            prepared.PreExistingOutputFiles = preExistingFiles;
             var existingArchives = ArchiveVolumeResolver.ResolveOutputFiles(prepared.OutputPath);
             foreach (var path in existingArchives) _protectedSources?.EnsureUnprotected(path);
-            if (prepared.Options.ExistingFileMode == ExistingFileMode.Overwrite && existingArchives.Count > 0)
+            // 准备与获得输出租约之间可能有另一批次完成，必须重新应用跳过策略。
+            if (prepared.Options.ExistingFileMode == ExistingFileMode.Skip && existingArchives.Count > 0)
+                return new ArchiveResult { Success = false, ExitCode = -5,
+                    ErrorMessage = "输出已被其他任务创建，未覆盖现有归档，来源已保留。" };
+            var updating = prepared.Options.ExistingFileMode == ExistingFileMode.Update && existingArchives.Count > 0;
+            if (updating && (!string.IsNullOrWhiteSpace(prepared.Options.VolumeSize) ||
+                existingArchives.Count != 1 || !FileSystemPathIdentity.GetComparer(prepared.OutputPath)
+                    .Equals(existingArchives[0], prepared.OutputPath)))
             {
-                outputTransaction.Begin(existingArchives);
+                return new ArchiveResult { Success = false, ExitCode = -5, ErrorMessage = L.UpdateVolumeUnsupported };
             }
 
             prepared.ExecutionStarted = true;
-            var result = prepared.Options.ExistingFileMode == ExistingFileMode.Update && existingArchives.Count > 0
-                ? await ExecuteUpdateAsync(prepared, existingArchives, cancellationToken)
-                : await _archiveEngine.CompressAsync(
-                    prepared.SourcePath, prepared.OutputPath, prepared.Options, cancellationToken);
+            var result = await ExecuteWorkspaceAsync(prepared, outputTransaction, existingArchives,
+                updating, cancellationToken).ConfigureAwait(false);
             cancellationToken.ThrowIfCancellationRequested();
 
             if (!result.Success)
@@ -242,7 +242,6 @@ internal sealed class CompressionItemAdapter : IBatchItemAdapter<string>
             }
             else
             {
-                if (outputTransaction.HasJournal) outputTransaction.Commit();
                 prepared.CleanupCompleted = true;
             }
 
@@ -270,22 +269,27 @@ internal sealed class CompressionItemAdapter : IBatchItemAdapter<string>
         }
     }
 
-    private async Task<ArchiveResult> ExecuteUpdateAsync(PreparedCompressionItem item,
-        IReadOnlyList<string> originals, CancellationToken cancellationToken)
+    private async Task<ArchiveResult> ExecuteWorkspaceAsync(PreparedCompressionItem item,
+        CompressionOutputTransaction transaction, IReadOnlyList<string> originals,
+        bool updating, CancellationToken cancellationToken)
     {
-        using var workspace = new CompressionUpdateWorkspace(item.OutputPath, message => Log(LogLevel.Warning, message));
-        Log(LogLevel.Debug, $"归档更新使用私有副本：{item.OutputPath} -> {workspace.OutputPath}");
-        await workspace.CopyInputsAsync(originals, cancellationToken).ConfigureAwait(false);
+        using var workspace = new CompressionUpdateWorkspace(item.OutputPath, message => Log(LogLevel.Warning, message),
+            item.Options.TempDirectory);
+        item.Options.TempDirectory = workspace.TemporaryDirectory;
+        Log(LogLevel.Debug, $"压缩任务私有目录：{item.OutputPath} -> {workspace.OutputPath}；更新：{updating}");
+        if (updating) await workspace.CopyInputsAsync(originals, cancellationToken).ConfigureAwait(false);
         // 更新会替换唯一旧归档，真实引擎必须完成完整性校验后才能发布。
-        item.Options.TestArchive = true;
+        if (updating) item.Options.TestArchive = true;
         var result = await _archiveEngine.CompressAsync(item.SourcePath, workspace.OutputPath,
             item.Options, cancellationToken).ConfigureAwait(false);
         cancellationToken.ThrowIfCancellationRequested();
         if (result.Success)
         {
             _protectedSources?.EnsureOutputSafe(item.OutputPath);
-            await workspace.PublishAsync(item.OutputPath, _protectedSources, cancellationToken).ConfigureAwait(false);
-            Log(LogLevel.Debug, $"归档更新副本发布完成：{item.OutputPath}");
+            await workspace.PublishAsync(item.OutputPath, transaction, _protectedSources, cancellationToken).ConfigureAwait(false);
+            Log(LogLevel.Debug, $"压缩私有结果发布完成：{item.OutputPath}");
+            // 工具返回0和完整性校验均不证明跳过的来源已收入，所有既有归档更新保守保留来源。
+            if (updating) result = result with { SourcePreservationReason = L.PostProcessSkippedUpdate };
         }
         return result;
     }
@@ -329,116 +333,10 @@ internal sealed class CompressionItemAdapter : IBatchItemAdapter<string>
     public void OnExecutionFailed(PreparedBatchItem item)
     {
         var prepared = (PreparedCompressionItem)item;
-        if (prepared.CleanupCompleted || prepared.PreExistingOutputFiles is null) return;
-        // 有记录时先验证并恢复旧卷，然后清理本次新增的临时文件。
+        if (prepared.CleanupCompleted) return;
+        // 引擎仅写私有目录；共享输出目录不再按前缀扫描删除。
         prepared.OutputTransaction?.Rollback();
-        if (prepared.ExecutionStarted)
-            CleanupFailedCompressionOutput(prepared.OutputPath, prepared.PreExistingOutputFiles);
         prepared.CleanupCompleted = true;
-    }
-
-    private void RecoverOutputDirectoryOnce(string directory)
-    {
-        lock (_recoveryGate)
-        {
-            if (_recoveredOutputDirectories.Contains(directory))
-            {
-                return;
-            }
-            OutputBackupRecovery.RecoverDirectory(directory, _protectedSources);
-            _recoveredOutputDirectories.Add(directory);
-        }
-    }
-
-    private static IReadOnlySet<string> SnapshotOutputFiles(string outputPath)
-    {
-        try
-        {
-            var files = new List<string>();
-            files.AddRange(ArchiveVolumeResolver.ResolveOutputFiles(outputPath));
-            var fullPath = Path.GetFullPath(outputPath);
-            var directory = Path.GetDirectoryName(fullPath) ?? Directory.GetCurrentDirectory();
-            var name = Path.GetFileName(fullPath);
-
-            if (File.Exists(fullPath + ".tmp"))
-            {
-                files.Add(fullPath + ".tmp");
-            }
-            if (Directory.Exists(directory))
-            {
-                foreach (var tmpFile in Directory.EnumerateFiles(directory, $"{name}.tmp*"))
-                {
-                    files.Add(tmpFile);
-                }
-                foreach (var tmpFile in Directory.EnumerateFiles(directory, $"{name}*.tmp*"))
-                {
-                    files.Add(tmpFile);
-                }
-            }
-
-            return files.Where(File.Exists).ToHashSet(FileSystemPathIdentity.GetComparer(outputPath));
-        }
-        catch
-        {
-            return new HashSet<string>(FileSystemPathIdentity.GetComparer(outputPath));
-        }
-    }
-
-    private void CleanupFailedCompressionOutput(string outputPath, IReadOnlySet<string>? preExistingFiles)
-    {
-        try
-        {
-            var filesToCheck = new List<string>();
-            filesToCheck.AddRange(ArchiveVolumeResolver.ResolveOutputFiles(outputPath));
-
-            var fullPath = Path.GetFullPath(outputPath);
-            var directory = Path.GetDirectoryName(fullPath) ?? Directory.GetCurrentDirectory();
-            var name = Path.GetFileName(fullPath);
-
-            // 7zz 等归档工具在写入过程中会生成 <outputPath>.tmp 临时文件，中断时可能残留
-            if (File.Exists(fullPath + ".tmp"))
-            {
-                filesToCheck.Add(fullPath + ".tmp");
-            }
-
-            if (Directory.Exists(directory))
-            {
-                foreach (var tmpFile in Directory.EnumerateFiles(directory, $"{name}.tmp*"))
-                {
-                    filesToCheck.Add(tmpFile);
-                }
-                foreach (var tmpFile in Directory.EnumerateFiles(directory, $"{name}*.tmp*"))
-                {
-                    filesToCheck.Add(tmpFile);
-                }
-            }
-
-            var currentFiles = filesToCheck
-                .Where(File.Exists)
-                .Distinct(FileSystemPathIdentity.GetComparer(outputPath))
-                .ToArray();
-
-            foreach (var file in currentFiles)
-            {
-                _protectedSources?.EnsureUnprotected(file);
-                if (preExistingFiles == null || !preExistingFiles.Contains(file))
-                {
-                    try
-                    {
-                        File.Delete(file);
-                        Log(LogLevel.Information, $"已清理失败或取消的在途归档残片: {file}");
-                    }
-                    catch (Exception ex)
-                    {
-                        Log(LogLevel.Warning, $"清理在途归档残片失败: {file}，错误: {ex.Message}");
-                    }
-                }
-            }
-        }
-        catch (Exception ex)
-        {
-            Log(LogLevel.Warning, $"扫描待清理归档残片异常: {outputPath}，错误: {ex.Message}");
-        }
     }
 
     private static string? CreateAttachmentInputs(BatchOperationOptions options, out string[] inputs)

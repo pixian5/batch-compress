@@ -120,6 +120,7 @@ public sealed class BatchExecutionPipeline<TInput>
 
             // 调用归档引擎执行；异常（含取消）由适配器的 finally 语义负责清理暂存资源。
             var result = await _adapter.ExecuteAsync(item, cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
             progressInfo.SubProgressPercent = null;
             ReportArchiveOutput(item.CommandLabel, result, progressInfo, progressSink);
 
@@ -172,6 +173,8 @@ public sealed class BatchExecutionPipeline<TInput>
             }
         }
 
+        // GPT-6：最后一次进度回调也能取消，完成阶段不能依赖下一轮循环检查。
+        cancellationToken.ThrowIfCancellationRequested();
         Log(LogLevel.Information, _adapter.BuildBatchCompletedLogMessage(progressInfo));
 
         // 用户要求时在全部任务结束后请求系统关机（取消异常向上传播时不会到达这里）。
@@ -182,6 +185,7 @@ public sealed class BatchExecutionPipeline<TInput>
                 Log(LogLevel.Information, shutdownLog);
             }
 
+            cancellationToken.ThrowIfCancellationRequested();
             await _systemIntegration.ShutdownAsync();
         }
     }
@@ -299,6 +303,7 @@ public sealed class BatchExecutionPipeline<TInput>
                     try
                     {
                         result = await _adapter.ExecuteAsync(item, engineCts.Token);
+                        cancellationToken.ThrowIfCancellationRequested();
                     }
                     catch (Exception)
                     {
@@ -402,6 +407,7 @@ public sealed class BatchExecutionPipeline<TInput>
         // 达限场景的排队退出均为正常完成，不产生异常。
         await Task.WhenAll(tasks);
 
+        cancellationToken.ThrowIfCancellationRequested();
         Log(LogLevel.Information, _adapter.BuildBatchCompletedLogMessage(progressInfo));
 
         // 用户要求时在所有并发任务结束后请求系统关机（取消传播时不会到达这里），恰好一次。
@@ -412,6 +418,7 @@ public sealed class BatchExecutionPipeline<TInput>
                 Log(LogLevel.Information, shutdownLog);
             }
 
+            cancellationToken.ThrowIfCancellationRequested();
             await _systemIntegration.ShutdownAsync();
         }
     }
@@ -427,6 +434,12 @@ public sealed class BatchExecutionPipeline<TInput>
         ArchiveResult result)
     {
         var request = _adapter.BuildPostProcessRequest(item, options);
+        if (result.SourcePreservationReason is { Length: > 0 } preservationReason)
+        {
+            Log(LogLevel.Warning, $"后处理资格不足：{item.CurrentSourcePath}；{preservationReason}");
+            return request.Mode == PostProcessMode.None || request.Targets.Count == 0
+                ? Array.Empty<string>() : [preservationReason];
+        }
         if (!result.HasWarnings)
         {
             return _postProcessService.Apply(request);

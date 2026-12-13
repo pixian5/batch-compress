@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Threading;
 using BatchCompress.Avalonia.Core.Models;
 using BatchCompress.Avalonia.Localization;
 
@@ -31,12 +32,12 @@ public static class GuiPreflightService
         IEnumerable<string>? rawSourcePaths,
         BatchOperationOptions options,
         int recommendedConcurrency,
-        bool hasUpdateLockConflict)
+        bool hasUpdateLockConflict,
+        CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(options);
 
         // GPT-6：与真实执行共用字面来源收集，保留需要显式报告的大小写别名。
-        var collected = SourceCollector.CollectCompressionSources(rawSourcePaths);
 
         var issueLines = new List<string>();
         var normalizedFormat = ArchiveFormatCatalog.Normalize(options.Extension);
@@ -59,7 +60,7 @@ public static class GuiPreflightService
         var skippedCount = 0;
         var readyCount = 0;
 
-        var preflight = BatchPreflightService.InspectCompression(collected, options);
+        var preflight = BatchPreflightService.InspectCompression(rawSourcePaths, options, cancellationToken);
         foreach (var issue in preflight.Issues)
         {
             issueLines.Add(FormatCompressionIssue(issue));
@@ -71,6 +72,7 @@ public static class GuiPreflightService
 
         foreach (var path in preflight.SourcePaths)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             if (!File.Exists(path) && !Directory.Exists(path))
             {
                 missingPaths.Add(path);
@@ -116,7 +118,8 @@ public static class GuiPreflightService
     public static GuiPreflightSummary InspectDecompression(
         IEnumerable<FileEntry>? rawEntries,
         BatchOperationOptions options,
-        int recommendedConcurrency)
+        int recommendedConcurrency,
+        CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(options);
 
@@ -133,6 +136,7 @@ public static class GuiPreflightService
 
         foreach (var entry in rawEntries ?? [])
         {
+            cancellationToken.ThrowIfCancellationRequested();
             if (string.IsNullOrWhiteSpace(entry.FilePath) || SystemMetadataFileFilter.ShouldSkip(entry.FilePath))
             {
                 continue;
@@ -189,6 +193,7 @@ public static class GuiPreflightService
             BatchPreflightIssueKind.OutputMatchesSource =>
                 string.Format(L.BatchOutputMatchesSource, issue.TargetPath, sources),
             BatchPreflightIssueKind.OverlappingSources => string.Format(L.BatchOverlappingSources, sources),
+            BatchPreflightIssueKind.UnsupportedVolumeUpdate => L.UpdateVolumeUnsupported + " " + issue.TargetPath,
             _ => issue.TargetPath
         };
     }

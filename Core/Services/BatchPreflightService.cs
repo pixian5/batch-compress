@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
+using System.Threading;
 using BatchCompress.Avalonia.Core.Models;
 using BatchCompress.Avalonia.Core.Services.Pipeline;
 
@@ -15,7 +16,8 @@ public enum BatchPreflightIssueKind
     OutputCollision,
     OutputInsideSource,
     OutputMatchesSource,
-    OverlappingSources
+    OverlappingSources,
+    UnsupportedVolumeUpdate
 }
 
 /// <summary>一条阻塞问题及其涉及的路径。</summary>
@@ -107,11 +109,15 @@ public static class BatchPreflightService
     }
     public static BatchPreflightResult InspectCompression(
         IEnumerable<string>? sourcePaths,
-        BatchOperationOptions options)
+        BatchOperationOptions options,
+        CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(options);
 
-        var normalizedSources = SourceCollector.CollectCompressionSources(sourcePaths);
+        cancellationToken.ThrowIfCancellationRequested();
+        // 枚举输入时即检查取消，不能等收集和磁盘解析全部完成。
+        var normalizedSources = SourceCollector.CollectCompressionSources(CheckCancellation(sourcePaths, cancellationToken));
+        var cache = new CompressionPathCache(cancellationToken);
         var includedSources = FilterCollectionOutputDirectory(normalizedSources, options);
         var issues = new List<BatchPreflightIssue>();
         var outputPlans = new List<OutputPlan>();
@@ -122,6 +128,7 @@ public static class BatchPreflightService
 
         foreach (var sourcePath in existingSources)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             var name = Path.GetFileName(sourcePath);
             if (options.SkipAlreadyProcessed && name.Contains("【已压缩】", StringComparison.Ordinal))
             {
@@ -129,10 +136,10 @@ public static class BatchPreflightService
             }
 
             var outputDirectory = OutputPathResolver.Resolve(options.OutputPath, sourcePath);
-            var resolvedOutputDirectory = FileSystemPathIdentity.ResolveBestEffort(outputDirectory);
+            var resolvedOutputDirectory = cache.Resolve(outputDirectory);
             if (Directory.Exists(sourcePath))
             {
-                var resolvedSourceDirectory = FileSystemPathIdentity.ResolveBestEffort(sourcePath);
+                var resolvedSourceDirectory = cache.Resolve(sourcePath);
                 if (FileSystemPathIdentity.IsSameOrDescendant(
                         resolvedOutputDirectory, resolvedSourceDirectory, outputDirectory))
                 {
@@ -151,16 +158,53 @@ public static class BatchPreflightService
             outputPlans.Add(new OutputPlan(sourcePath, targetPath));
         }
 
-        AddOutputSourceConflicts(outputPlans, existingSources, issues);
-        AddDuplicateOutputConflicts(outputPlans, options.VolumeSize, issues);
+        AddOutputSourceConflicts(outputPlans, existingSources, issues, cache, cancellationToken);
+        AddDuplicateOutputConflicts(outputPlans, options.VolumeSize, issues, cache, cancellationToken);
+        if (options.ExistingFileMode == Core.Interfaces.ExistingFileMode.Update)
+            AddUnsupportedVolumeUpdates(outputPlans, options.VolumeSize, issues, cancellationToken);
         if (options.DeleteSourceAfter || options.MoveSourceAfter)
-            AddOverlappingSourceConflicts(existingSources, issues);
+            AddOverlappingSourceConflicts(existingSources, issues, cache, cancellationToken);
 
         return new BatchPreflightResult
         {
             SourcePaths = includedSources,
             Issues = CoalesceIssues(issues)
         };
+    }
+
+    private static IEnumerable<string> CheckCancellation(IEnumerable<string>? paths, CancellationToken token)
+    {
+        foreach (var path in paths ?? [])
+        {
+            token.ThrowIfCancellationRequested();
+            yield return path;
+        }
+    }
+
+    private static void AddUnsupportedVolumeUpdates(IEnumerable<OutputPlan> plans, string? volumeSize,
+        ICollection<BatchPreflightIssue> issues, CancellationToken token)
+    {
+        // 每个输出目录只枚举一次，更新预检也不能退回逐条全目录扫描。
+        var directories = new Dictionary<string, CompressionPathIndex>(VolumeAwarePathComparer.Instance);
+        foreach (var plan in plans)
+        {
+            token.ThrowIfCancellationRequested();
+            var directory = Path.GetDirectoryName(plan.TargetPath)!;
+            if (!directories.TryGetValue(directory, out var index))
+            {
+                var files = Directory.Exists(directory) ? Directory.EnumerateFiles(directory) : [];
+                index = new CompressionPathIndex(files.Select(path => new CompressionPathIndex.Entry(path, path, false)), token);
+                directories[directory] = index;
+            }
+            // 只考虑实际归档成员，事务记录/临时文件由执行时的恢复保护处理。
+            var members = index.OutputCandidates(plan.TargetPath).Where(entry =>
+                ArchiveVolumeResolver.IsOutputMember(plan.TargetPath, entry.Path) &&
+                ArchiveVolumeResolver.HasArchiveExtension(entry.Path)).ToArray();
+            if (members.Length > 0 && (!string.IsNullOrWhiteSpace(volumeSize) || members.Length != 1 ||
+                !FileSystemPathIdentity.GetComparer(plan.TargetPath).Equals(members[0].Path, plan.TargetPath)))
+                issues.Add(new BatchPreflightIssue(BatchPreflightIssueKind.UnsupportedVolumeUpdate,
+                    plan.TargetPath, [plan.SourcePath]));
+        }
     }
 
     /// <summary>
@@ -226,12 +270,13 @@ public static class BatchPreflightService
     private static void AddOutputSourceConflicts(
         IReadOnlyList<OutputPlan> outputPlans,
         IReadOnlyList<string> sourcePaths,
-        ICollection<BatchPreflightIssue> issues)
+        ICollection<BatchPreflightIssue> issues, CompressionPathCache cache, CancellationToken token)
     {
-        var protection = new ProtectedCompressionSources(sourcePaths);
+        var protection = new ProtectedCompressionSources(sourcePaths, cache, token);
         foreach (var plan in outputPlans)
         {
-            if (protection.FindOutputConflict(plan.TargetPath) is { } sourcePath)
+            token.ThrowIfCancellationRequested();
+            if (protection.FindOutputConflict(plan.TargetPath, cache) is { } sourcePath)
             {
                 issues.Add(new BatchPreflightIssue(
                     BatchPreflightIssueKind.OutputMatchesSource,
@@ -241,17 +286,20 @@ public static class BatchPreflightService
         }
     }
 
-    private static void AddOverlappingSourceConflicts(IReadOnlyList<string> sources, ICollection<BatchPreflightIssue> issues)
+    private static void AddOverlappingSourceConflicts(IReadOnlyList<string> sources, ICollection<BatchPreflightIssue> issues,
+        CompressionPathCache cache, CancellationToken token)
     {
         // 删除或移动任一父来源都会改变后续子来源，提前拒绝使串行和并发结果一致。
-        foreach (var parent in sources.Where(Directory.Exists))
+        var directories = sources.Where(Directory.Exists).GroupBy(cache.Resolve, VolumeAwarePathComparer.Instance)
+            .ToDictionary(group => group.Key, group => group.ToArray(), VolumeAwarePathComparer.Instance);
+        foreach (var child in sources)
         {
-            var resolvedParent = FileSystemPathIdentity.ResolveBestEffort(parent);
-            foreach (var child in sources)
+            token.ThrowIfCancellationRequested();
+            for (var parentPath = Path.GetDirectoryName(cache.Resolve(child)); parentPath is not null;
+                 parentPath = Path.GetDirectoryName(parentPath))
             {
-                if (parent == child) continue;
-                var resolvedChild = FileSystemPathIdentity.ResolveBestEffort(child);
-                if (FileSystemPathIdentity.IsStrictDescendant(resolvedChild, resolvedParent, resolvedParent))
+                if (!directories.TryGetValue(parentPath, out var parents)) continue;
+                foreach (var parent in parents)
                     issues.Add(new BatchPreflightIssue(BatchPreflightIssueKind.OverlappingSources, parent, [parent, child]));
             }
         }
@@ -260,18 +308,24 @@ public static class BatchPreflightService
     private static void AddDuplicateOutputConflicts(
         IReadOnlyList<OutputPlan> outputPlans,
         string? volumeSize,
-        ICollection<BatchPreflightIssue> issues)
+        ICollection<BatchPreflightIssue> issues, CompressionPathCache cache, CancellationToken token)
     {
-        for (var first = 0; first < outputPlans.Count; first++)
-        for (var second = first + 1; second < outputPlans.Count; second++)
+        var resolved = outputPlans.Select(plan => new OutputPlan(plan.SourcePath, cache.Resolve(plan.TargetPath))).ToArray();
+        var index = new CompressionPathIndex(resolved.Select(plan =>
+            new CompressionPathIndex.Entry(plan.TargetPath, plan.SourcePath, false)), token);
+        foreach (var plan in resolved)
         {
-            var left = FileSystemPathIdentity.ResolveBestEffort(outputPlans[first].TargetPath);
-            var right = FileSystemPathIdentity.ResolveBestEffort(outputPlans[second].TargetPath);
-            if (ArchiveVolumeResolver.IsOutputMember(left, right) || ArchiveVolumeResolver.IsOutputMember(right, left))
-                issues.Add(new BatchPreflightIssue(BatchPreflightIssueKind.OutputCollision, left,
-                    [outputPlans[first].SourcePath, outputPlans[second].SourcePath]));
+            token.ThrowIfCancellationRequested();
+            foreach (var candidate in index.OutputCandidates(plan.TargetPath))
+            {
+                if (candidate.Owner == plan.SourcePath || FileSystemPathIdentity.GetComparer(plan.TargetPath)
+                        .Equals(candidate.Path, plan.TargetPath)) continue;
+                if (ArchiveVolumeResolver.IsOutputMember(plan.TargetPath, candidate.Path))
+                    issues.Add(new BatchPreflightIssue(BatchPreflightIssueKind.OutputCollision, plan.TargetPath,
+                        [plan.SourcePath, candidate.Owner]));
+            }
         }
-        var groups = outputPlans.GroupBy(
+        var groups = resolved.GroupBy(
             plan => GetCollisionIdentity(plan.TargetPath, !string.IsNullOrWhiteSpace(volumeSize)),
             VolumeAwarePathComparer.Instance);
 
@@ -288,7 +342,7 @@ public static class BatchPreflightService
 
     private static string GetCollisionIdentity(string targetPath, bool volumeEnabled)
     {
-        var resolvedTarget = FileSystemPathIdentity.ResolveBestEffort(targetPath);
+        var resolvedTarget = targetPath;
         if (!volumeEnabled)
         {
             return resolvedTarget;
@@ -353,6 +407,8 @@ internal static class FileSystemPathIdentity
 
     public static bool IsCaseSensitive(string? path)
     {
+        // Windows 的既定比较规则固定不区分大小写，不必每次查询文件及其父目录。
+        if (OperatingSystem.IsWindows()) return false;
         var probeDir = FindNearestExistingDirectory(path);
         if (probeDir == null)
         {

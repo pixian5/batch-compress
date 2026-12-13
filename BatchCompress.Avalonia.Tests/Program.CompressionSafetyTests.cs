@@ -144,7 +144,8 @@ internal static partial class Program
                 if (phase == "success")
                 {
                     AssertEqual("updated archive bytes", File.ReadAllText(old));
-                    Assert(!File.Exists(source), "更新已安全发布后才允许删除来源");
+                    Assert(File.Exists(source), "更新成功也不能证明全部来源收入，必须保留来源");
+                    AssertEqual(1, progress.Last().PostProcessFailCount);
                 }
                 else
                 {

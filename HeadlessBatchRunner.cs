@@ -381,6 +381,7 @@ public class HeadlessBatchRunner
                         L.BatchOutputMatchesSource, issue.TargetPath, string.Join(", ", issue.SourcePaths)),
                     BatchPreflightIssueKind.OverlappingSources => string.Format(
                         L.BatchOverlappingSources, string.Join(", ", issue.SourcePaths)),
+                    BatchPreflightIssueKind.UnsupportedVolumeUpdate => L.UpdateVolumeUnsupported + " " + issue.TargetPath,
                     _ => issue.TargetPath
                 };
                 WriteLine(message);

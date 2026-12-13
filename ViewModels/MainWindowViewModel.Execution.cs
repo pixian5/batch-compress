@@ -496,28 +496,45 @@ public partial class MainWindowViewModel
         var isPasswordBook = !isCompression && SourceMode == 0;
         var extension = Extension;
 
-        var summary = await Task.Run(() =>
+        // GPT-6：预检也进入可取消生命周期，关窗必须等待后台检查停止。
+        IsOperating = true;
+        var cancellation = BeginOperationCancellation();
+        try
         {
-            if (isCompression)
+            var summary = await Task.Run(() =>
             {
-                var compressionPaths = SourceCollector.CollectCompressionSourcesFromText(currentSourceText);
-                return GuiPreflightService.InspectCompression(
-                    compressionPaths, options, recommended, hasConflict);
-            }
+                cancellation.Token.ThrowIfCancellationRequested();
+                if (isCompression)
+                    return GuiPreflightService.InspectCompression(
+                        SourceCollector.SplitLines(currentSourceText), options, recommended, hasConflict, cancellation.Token);
 
-            var entries = isPasswordBook
-                ? SourceCollector.CollectPasswordBookEntries(currentSourceText)
-                : SourceCollector.CollectDecompressionFilesFromText(currentSourceText, extension);
-            return GuiPreflightService.InspectDecompression(entries, options, recommended);
-        });
+                var entries = isPasswordBook
+                    ? SourceCollector.CollectPasswordBookEntries(currentSourceText)
+                    : SourceCollector.CollectDecompressionFilesFromText(currentSourceText, extension);
+                return GuiPreflightService.InspectDecompression(entries, options, recommended, cancellation.Token);
+            }, cancellation.Token);
+            cancellation.Token.ThrowIfCancellationRequested();
+            if (_disposed) return;
 
-        AppendCommandLog($"[{L.PreflightTitle}]\n{summary.SummaryText}\n");
-        var firstLine = summary.SummaryText.Split('\n', StringSplitOptions.RemoveEmptyEntries).FirstOrDefault() ?? L.PreflightTitle;
-        _systemIntegration.ShowNotification(L.PreflightTitle, firstLine.TrimEnd('\r'));
+            AppendCommandLog($"[{L.PreflightTitle}]\n{summary.SummaryText}\n");
+            var firstLine = summary.SummaryText.Split('\n', StringSplitOptions.RemoveEmptyEntries).FirstOrDefault() ?? L.PreflightTitle;
+            _systemIntegration.ShowNotification(L.PreflightTitle, firstLine.TrimEnd('\r'));
 
-        if (ShowPreflightDialogRequested != null)
+            if (ShowPreflightDialogRequested != null)
+                await ShowPreflightDialogRequested(L.PreflightTitle, summary.SummaryText);
+        }
+        catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
         {
-            await ShowPreflightDialogRequested(L.PreflightTitle, summary.SummaryText);
+            if (!_disposed) AppendCommandLog(string.Format(L.OperationCancelled, L.PreflightTitle) + "\n");
+        }
+        catch (Exception ex)
+        {
+            if (!_disposed) AppendCommandLog(string.Format(L.OperationError, ex.Message) + "\n");
+        }
+        finally
+        {
+            EndOperationCancellation();
+            IsOperating = false;
         }
     }
 }

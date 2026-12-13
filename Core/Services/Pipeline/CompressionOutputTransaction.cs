@@ -36,18 +36,36 @@ internal sealed class CompressionOutputTransaction : IDisposable
         };
     }
 
-    public void LockOutput()
+    public void LockOutput(bool recoverPending = false, ProtectedCompressionSources? protection = null)
     {
         _lease ??= AcquireLease(_journalPath);
+        if (recoverPending && File.Exists(_journalPath))
+        {
+            protection?.EnsureUnprotected(_journalPath);
+            _journal = ReadJournal(_journalPath);
+            protection?.EnsureOutputSafe(_outputPath);
+            foreach (var name in _journal.OriginalNames)
+            {
+                protection?.EnsureUnprotected(Path.Combine(_directory, name));
+                protection?.EnsureUnprotected(Path.Combine(_directory, name) + OutputBackupRecovery.BackupSuffix);
+            }
+            _journalWritten = true;
+            if (_journal.State == "committed") CleanupCompletedTransaction();
+            else Restore();
+            _journalWritten = false;
+            _journal = new Journal { OutputName = Path.GetFileName(_outputPath) };
+        }
         if (File.Exists(_journalPath))
             throw new IOException($"归档还有未恢复的覆盖事务：{_journalPath}");
     }
 
-    public void Begin(IEnumerable<string>? originals = null)
+    public void Begin(IEnumerable<string>? originals = null, IEnumerable<string>? outputs = null, string? stagingDirectory = null)
     {
         LockOutput();
         if (originals is not null)
             _journal.OriginalNames = originals.Select(path => Path.GetFileName(path)).ToArray();
+        _journal.OutputNames = outputs?.Select(path => Path.GetFileName(path)).ToArray();
+        _journal.StagingDirectory = stagingDirectory;
         foreach (var name in _journal.OriginalNames)
         {
             if (File.Exists(Path.Combine(_directory, name) + OutputBackupRecovery.BackupSuffix))
@@ -92,8 +110,17 @@ internal sealed class CompressionOutputTransaction : IDisposable
                     throw new IOException($"覆盖事务缺少备份：{name}；请检查 {_journalPath}");
             }
 
-            foreach (var output in ArchiveVolumeResolver.ResolveOutputFiles(_outputPath))
+            var newOutputs = _journal.OutputNames is null
+                ? ArchiveVolumeResolver.ResolveOutputFiles(_outputPath)
+                : _journal.OutputNames.Select(name => Path.Combine(_directory, name));
+            foreach (var output in newOutputs)
+            {
+                // 私有源仍在说明发布移动尚未发生，不能删除此时由别的进程创建的目标。
+                if (_journal.StagingDirectory is not null &&
+                    File.Exists(Path.Combine(_journal.StagingDirectory, Path.GetFileName(output)))) continue;
+                if (Directory.Exists(output)) continue;
                 File.Delete(output);
+            }
         }
 
         if (_journal.State is "writing" or "backing-up")
@@ -103,6 +130,11 @@ internal sealed class CompressionOutputTransaction : IDisposable
                 var original = Path.Combine(_directory, name);
                 var backup = original + OutputBackupRecovery.BackupSuffix;
                 if (!File.Exists(backup)) continue; // 备份阶段中断，尚未移动的旧卷仍在原位。
+                // 发布前同名路径可能被另一进程抢占。只允许重试已经恢复的相同字节，
+                // 不能为恢复旧包覆盖另一个进程刚写入的文件；备份与工作区留待检查。
+                if (_journal.StagingDirectory is not null &&
+                    (File.Exists(original) || Directory.Exists(original)) && !SameContent(original, backup))
+                    throw new IOException($"归档恢复目标被其他内容占用，已保留目标、备份与工作区：{original}");
                 // 直到 rolled-back 状态持久化之前保留备份，恢复中再次中断也能安全重试。
                 File.Copy(backup, original, overwrite: true);
                 using var restored = new FileStream(original, FileMode.Open, FileAccess.Write, FileShare.Read);
@@ -113,6 +145,24 @@ internal sealed class CompressionOutputTransaction : IDisposable
         }
 
         CleanupCompletedTransaction();
+    }
+
+    private static bool SameContent(string left, string right)
+    {
+        if (!File.Exists(left)) return false;
+        using var first = new FileStream(left, FileMode.Open, FileAccess.Read, FileShare.Read);
+        using var second = new FileStream(right, FileMode.Open, FileAccess.Read, FileShare.Read);
+        if (first.Length != second.Length) return false;
+        var firstBuffer = new byte[81920];
+        var secondBuffer = new byte[81920];
+        while (first.Position < first.Length)
+        {
+            var size = (int)Math.Min(firstBuffer.Length, first.Length - first.Position);
+            first.ReadExactly(firstBuffer.AsSpan(0, size));
+            second.ReadExactly(secondBuffer.AsSpan(0, size));
+            if (!firstBuffer.AsSpan(0, size).SequenceEqual(secondBuffer.AsSpan(0, size))) return false;
+        }
+        return true;
     }
 
     private void CleanupCompletedTransaction()
@@ -203,13 +253,23 @@ internal sealed class CompressionOutputTransaction : IDisposable
             value.IndexOfAny(new[] { '/', '\\', ':' }) < 0;
 
         if (journal.Version != 1 || !IsFileName(journal.OutputName) ||
-            journal.OriginalNames is null || journal.OriginalNames.Length == 0 ||
+            journal.OriginalNames is null ||
             journal.OriginalNames.Any(name => !IsFileName(name)) ||
+            journal.OriginalNames.Length == 0 && journal.OutputNames is not { Length: > 0 } ||
+            journal.OutputNames is not null && journal.OutputNames.Any(name => !IsFileName(name)) ||
             journal.State is not ("backing-up" or "writing" or "committed" or "rolled-back") ||
             !string.Equals(Path.GetFileName(path), journal.OutputName + JournalSuffix, StringComparison.Ordinal))
         {
             throw new IOException($"覆盖事务记录无效，保留备份等待检查：{path}");
         }
+        if (journal.StagingDirectory is not null && (!Path.IsPathFullyQualified(journal.StagingDirectory) ||
+            !FileSystemPathIdentity.GetComparer(path).Equals(Path.GetDirectoryName(journal.StagingDirectory), Path.GetDirectoryName(path)) ||
+            !Path.GetFileName(journal.StagingDirectory).StartsWith(".batchcompress-update-", StringComparison.Ordinal)))
+            throw new IOException($"覆盖事务私有目录无效，保留备份等待检查：{path}");
+        if (journal.OriginalNames.Concat(journal.OutputNames ?? []).Any(name =>
+                !ArchiveVolumeResolver.IsOutputMember(Path.Combine(Path.GetDirectoryName(path)!, journal.OutputName),
+                    Path.Combine(Path.GetDirectoryName(path)!, name))))
+            throw new IOException($"覆盖事务记录包含其他归档组，已保留记录与备份：{path}");
         return journal;
     }
 
@@ -230,6 +290,8 @@ internal sealed class CompressionOutputTransaction : IDisposable
         public int Version { get; set; } = 1;
         public string OutputName { get; set; } = string.Empty;
         public string[] OriginalNames { get; set; } = [];
+        public string[]? OutputNames { get; set; }
+        public string? StagingDirectory { get; set; }
         public string State { get; set; } = "backing-up";
     }
 }

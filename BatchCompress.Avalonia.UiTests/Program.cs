@@ -98,6 +98,18 @@ internal static class Program
                 $"界面批次执行成功：成功={vm.SuccessCount}，失败={vm.FailCount}，来源={vm.SourceFileList}，输出={vm.OutputPath}，日志={vm.CommandLog}");
             Console.WriteLine("PASS 预检弹窗与界面压缩命令");
 
+            // GPT-6：开始预检后立即取消，等待命令结束且不出现迟到弹窗或输出。
+            vm.OutputPath = Path.Combine(root, "cancelled-preflight-out");
+            var cancelPreview = vm.PreflightPreviewCommand.ExecuteAsync(null);
+            Check(vm.IsOperating, "预检必须进入可取消生命周期");
+            vm.CancelOperationCommand.Execute(null);
+            await cancelPreview;
+            await Tick();
+            Check(!vm.IsOperating && !window.OwnedWindows.Any(), "取消预检不应出现迟到弹窗");
+            Check(!Directory.Exists(vm.OutputPath), "取消预检必须零输出");
+            vm.OutputPath = Path.Combine(root, "out");
+            Console.WriteLine("PASS 预检取消与零副作用");
+
             var diagnosticPath = Path.Combine(root, "diagnostics.zip");
             await DiagnosticsExportService.Create([Path.Combine(root, "logs")], engine)
                 .ExportAsync(diagnosticPath);

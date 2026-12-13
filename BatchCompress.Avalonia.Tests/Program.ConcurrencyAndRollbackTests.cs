@@ -347,6 +347,7 @@ internal static partial class Program
             // 触发 35% 与 80% 进度流
             options.OutputLineHandler?.Invoke("  35% 1 + test.txt");
             options.OutputLineHandler?.Invoke("  80% 1 + test.txt");
+            File.WriteAllText(output, "子进度测试归档");
             return Task.FromResult(new ArchiveResult
             {
                 Success = true,

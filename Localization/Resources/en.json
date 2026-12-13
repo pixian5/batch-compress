@@ -393,6 +393,8 @@
     "PreflightMissingHeader": "Missing items ({0} total):",
     "PreflightIssueHeader": "Found {0} issue(s):",
     "ShowPassword": "Show",
-    "TooltipShowCustomPassword": "Toggle masking or revealing the custom password input"
+    "TooltipShowCustomPassword": "Toggle masking or revealing the custom password input",
+    "PostProcessSkippedUpdate": "Update succeeded, but updating newer files only may skip current content. Complete inclusion cannot be confirmed; the source was kept and deletion or moving was blocked.",
+    "UpdateVolumeUnsupported": "Updating an existing split archive or converting an existing archive to volumes is unsupported. The source and original archive were kept. Use overwrite mode to create a replacement."
   }
 }

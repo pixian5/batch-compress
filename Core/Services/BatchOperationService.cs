@@ -387,7 +387,12 @@ public class BatchOperationService
             return;
         }
 
-        var preflight = BatchPreflightService.InspectCompression(sourcePaths, options);
+        cancellationToken.ThrowIfCancellationRequested();
+        var started = System.Diagnostics.Stopwatch.StartNew();
+        // 首次等待前不做整批磁盘预检，避免异步方法的同步前置阶段占住界面。
+        var preflight = await Task.Run(() => BatchPreflightService.InspectCompression(sourcePaths, options,
+            cancellationToken), cancellationToken).ConfigureAwait(false);
+        Log(LogLevel.Debug, $"压缩预检完成：来源={preflight.SourcePaths.Count}，问题={preflight.Issues.Count}，耗时毫秒={started.ElapsedMilliseconds}");
         if (!preflight.CanExecute)
         {
             ReportPreflightFailure(preflight, progress);
@@ -408,9 +413,11 @@ public class BatchOperationService
             return;
         }
 
+        var protectedSources = await Task.Run(() => new ProtectedCompressionSources(sourcePaths,
+            token: cancellationToken), cancellationToken).ConfigureAwait(false);
         var pipeline = new BatchExecutionPipeline<string>(
             new CompressionItemAdapter(_archiveEngine, normalizedFormat, formatDefinition, _logger,
-                new ProtectedCompressionSources(sourcePaths)),
+                protectedSources),
             _postProcessService,
             _systemIntegration,
             _logger);
@@ -460,6 +467,7 @@ public class BatchOperationService
             BatchPreflightIssueKind.OutputMatchesSource =>
                 string.Format(L.BatchOutputMatchesSource, issue.TargetPath, sources),
             BatchPreflightIssueKind.OverlappingSources => string.Format(L.BatchOverlappingSources, sources),
+            BatchPreflightIssueKind.UnsupportedVolumeUpdate => L.UpdateVolumeUnsupported + " " + issue.TargetPath,
             _ => issue.TargetPath
         };
     }

@@ -71,6 +71,8 @@ public sealed record ArchiveResult
     // Claude Opus 5.5, 2026-11-20：0.8.20——归档程序返回码 1（非致命警告）。7-Zip/RAR 在部分文件
     // 无法读取时也返回 1，归档可能缺文件；为 true 时管线禁止删除/移动来源，避免数据丢失。
     public bool HasWarnings { get; init; }
+    /// <summary>归档成功但无法证明全部当前来源已收入时，单独阻止删除/移动并说明原因。</summary>
+    public string? SourcePreservationReason { get; init; }
     public int ExitCode { get; init; }
     public string? ErrorMessage { get; init; }
     public string StandardOutput { get; init; } = string.Empty;

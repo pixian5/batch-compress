@@ -2,34 +2,42 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Threading;
 
 namespace BatchCompress.Avalonia.Core.Services.Pipeline;
 
 // GPT-6, 2026-12-13：压缩、恢复及残片清理共用来源保护，不把输入误当旧输出或备份。
 internal sealed class ProtectedCompressionSources
 {
-    private readonly Source[] _sources;
+    private readonly CompressionPathIndex _lexical;
+    private readonly CompressionPathIndex _resolved;
 
-    public ProtectedCompressionSources(IEnumerable<string> paths) => _sources = paths.Select(path =>
+    public ProtectedCompressionSources(IEnumerable<string> paths, CompressionPathCache? cache = null,
+        CancellationToken token = default)
     {
-        var full = Path.GetFullPath(path);
-        return new Source(full, FileSystemPathIdentity.ResolveBestEffort(full), Directory.Exists(full));
-    }).ToArray();
-
-    public string? FindOutputConflict(string outputPath)
-    {
-        var output = Path.GetFullPath(outputPath);
-        var resolved = FileSystemPathIdentity.ResolveBestEffort(output);
-        foreach (var source in _sources)
+        cache ??= new CompressionPathCache(token);
+        var sources = paths.Select(path =>
         {
-            if (ArchiveVolumeResolver.IsOutputMember(output, source.Path) ||
-                ArchiveVolumeResolver.IsOutputMember(resolved, source.Resolved) ||
-                source.IsDirectory && (FileSystemPathIdentity.IsSameOrDescendant(output, source.Path, source.Path) ||
-                    FileSystemPathIdentity.IsSameOrDescendant(resolved, source.Resolved, source.Resolved)))
-                return source.Path;
-        }
-        return null;
+            token.ThrowIfCancellationRequested();
+            var full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
+            return (Path: full, Resolved: cache.Resolve(full), IsDirectory: Directory.Exists(full));
+        }).ToArray();
+        _lexical = new CompressionPathIndex(sources.Select(source =>
+            new CompressionPathIndex.Entry(source.Path, source.Path, source.IsDirectory)), token);
+        _resolved = new CompressionPathIndex(sources.Select(source =>
+            new CompressionPathIndex.Entry(source.Resolved, source.Path, source.IsDirectory)), token);
     }
+
+    public string? FindOutputConflict(string outputPath, CompressionPathCache? cache = null)
+    {
+        var output = Path.TrimEndingDirectorySeparator(Path.GetFullPath(outputPath));
+        var resolved = (cache ?? new CompressionPathCache()).Resolve(output);
+        return Find(_lexical, output) ?? Find(_resolved, resolved);
+    }
+
+    private static string? Find(CompressionPathIndex index, string output) =>
+        index.ContainingDirectory(output)?.Owner ?? index.OutputCandidates(output)
+            .FirstOrDefault(source => ArchiveVolumeResolver.IsOutputMember(output, source.Path))?.Owner;
 
     public void EnsureOutputSafe(string outputPath)
     {
@@ -39,19 +47,11 @@ internal sealed class ProtectedCompressionSources
 
     public void EnsureUnprotected(string path, bool includeDescendants = false)
     {
-        var full = Path.GetFullPath(path);
-        var resolved = FileSystemPathIdentity.ResolveBestEffort(full);
-        foreach (var source in _sources)
-        {
-            var comparer = FileSystemPathIdentity.GetComparer(source.Path);
-            if (comparer.Equals(full, source.Path) || comparer.Equals(resolved, source.Resolved) ||
-                includeDescendants && (FileSystemPathIdentity.IsSameOrDescendant(source.Path, full, full) ||
-                    FileSystemPathIdentity.IsSameOrDescendant(source.Resolved, resolved, resolved)) ||
-                source.IsDirectory && (FileSystemPathIdentity.IsSameOrDescendant(full, source.Path, source.Path) ||
-                    FileSystemPathIdentity.IsSameOrDescendant(resolved, source.Resolved, source.Resolved)))
-                throw new IOException($"归档恢复或清理目标是本批次来源，操作已停止：{path}");
-        }
+        var full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
+        var resolved = new CompressionPathCache().Resolve(full);
+        if (_lexical.Exact(full) is not null || _resolved.Exact(resolved) is not null ||
+            _lexical.ContainingDirectory(full) is not null || _resolved.ContainingDirectory(resolved) is not null ||
+            includeDescendants && (_lexical.ContainsDescendant(full) || _resolved.ContainsDescendant(resolved)))
+            throw new IOException($"归档恢复或清理目标是本批次来源，操作已停止：{path}");
     }
-
-    private sealed record Source(string Path, string Resolved, bool IsDirectory);
 }

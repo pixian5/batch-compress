@@ -393,6 +393,8 @@
     "PreflightMissingHeader": "缺失条目（共 {0} 项）：",
     "PreflightIssueHeader": "发现 {0} 项问题：",
     "ShowPassword": "显示密码",
-    "TooltipShowCustomPassword": "切换自定义密码的明文显示或掩码隐藏"
+    "TooltipShowCustomPassword": "切换自定义密码的明文显示或掩码隐藏",
+    "PostProcessSkippedUpdate": "更新成功，但仅更新较新文件可能跳过当前内容，无法确认来源已全部收入，已保留来源并禁止删除或移动。",
+    "UpdateVolumeUnsupported": "不支持更新已有分卷或将已有归档更新为分卷，来源和原归档已保留。请使用覆盖模式重新创建归档。"
   }
 }
