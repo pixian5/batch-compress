@@ -396,6 +396,20 @@
     "TooltipShowCustomPassword": "切換自訂密碼的明文顯示或遮罩隱藏",
     "PostProcessSkippedUpdate": "更新成功，但僅更新較新檔案可能略過目前內容，無法確認來源已全部收入，已保留來源並禁止刪除或移動。",
     "UpdateVolumeUnsupported": "不支援更新既有分卷或將既有封存檔更新為分卷，來源和原封存檔已保留。請使用覆寫模式重新建立封存檔。",
-    "PostProcessVerificationFailed": "來源後處理驗證未通過，來源已保留：{0}"
+    "PostProcessVerificationFailed": "來源後處理驗證未通過，來源已保留：{0}",
+    "RecoveryTitle": "復原管理",
+    "RecoveryHelp": "查看登記、備份與隔離來源。僅復原歸屬已確認的非活動工作；損壞或未登記內容保留檢查。",
+    "RecoveryScan": "重新整理",
+    "RecoveryRestore": "復原所選工作",
+    "RecoveryActive": "工作執行中",
+    "RecoveryInvalid": "保留待檢查",
+    "RecoveryPending": "可嘗試復原",
+    "RecoveryNoRecords": "沒有待復原記錄",
+    "RecoveryCount": "發現 {0} 筆復原記錄",
+    "RecoveryUnregistered": "未登記目錄，唯讀保留，不自動刪除",
+    "RecoveryChanged": "記錄已變更或工作執行中，請重新整理",
+    "RecoveryFinished": "復原檢查完成，請重新整理確認位置",
+    "RecoveryConfirm": "確認復原工作",
+    "RecoveryConfirmBody": "將依記錄復原舊封存檔或隔離來源，成功後清理本工作殘留。繼續？"
   }
 }

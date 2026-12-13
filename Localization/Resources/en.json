@@ -396,6 +396,20 @@
     "TooltipShowCustomPassword": "Toggle masking or revealing the custom password input",
     "PostProcessSkippedUpdate": "Update succeeded, but updating newer files only may skip current content. Complete inclusion cannot be confirmed; the source was kept and deletion or moving was blocked.",
     "UpdateVolumeUnsupported": "Updating an existing split archive or converting an existing archive to volumes is unsupported. The source and original archive were kept. Use overwrite mode to create a replacement.",
-    "PostProcessVerificationFailed": "Source post-processing verification failed; the source was preserved: {0}"
+    "PostProcessVerificationFailed": "Source post-processing verification failed; the source was preserved: {0}",
+    "RecoveryTitle": "Recovery",
+    "RecoveryHelp": "Review records, backups and preserved sources. Restore only inactive tasks with validated ownership; damaged or unregistered data is preserved.",
+    "RecoveryScan": "Refresh records",
+    "RecoveryRestore": "Restore selected task",
+    "RecoveryActive": "Active task",
+    "RecoveryInvalid": "Preserved for inspection",
+    "RecoveryPending": "Ready to attempt recovery",
+    "RecoveryNoRecords": "No pending recovery records",
+    "RecoveryCount": "Found {0} recovery records",
+    "RecoveryUnregistered": "Unregistered directory: preserved read-only, never deleted automatically",
+    "RecoveryChanged": "The record changed or the task is active; refresh and retry",
+    "RecoveryFinished": "Recovery check completed; refresh to confirm source locations",
+    "RecoveryConfirm": "Confirm task recovery",
+    "RecoveryConfirmBody": "Restore the old archive or preserved source using the transaction record, then clean up this task after success. Continue?"
   }
 }

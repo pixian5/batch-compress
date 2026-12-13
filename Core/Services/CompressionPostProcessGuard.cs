@@ -9,10 +9,11 @@ using BatchCompress.Avalonia.Localization;
 
 namespace BatchCompress.Avalonia.Core.Services;
 
-// GPT-6：来源先隔离，再验证；产物以只读独占写/删的句柄保护到后处理结束。
+// GPT-6：来源先隔离再验证；Windows共享保护与Linux读租约分别保护产物，关键步骤复核路径身份。
 internal sealed class CompressionPostProcessGuard(string source, string output,
     CompressionSourceSnapshot snapshot, Action<string> warn)
 {
+    internal CompressionSourceSnapshot Snapshot => snapshot;
     private readonly Dictionary<string, string> _outputHashes = new(StringComparer.Ordinal);
 
     internal async Task CaptureOutputsAsync(string stagedOutput, CancellationToken token)
@@ -26,7 +27,7 @@ internal sealed class CompressionPostProcessGuard(string source, string output,
 
     internal IReadOnlyList<string> Apply(PostProcessRequest request, CancellationToken token)
     {
-        var locks = new List<WindowsProtectedFile>();
+        var locks = new List<ProtectedFile>();
         string? quarantine = null;
         var moved = false;
         var succeeded = false;
@@ -35,17 +36,18 @@ internal sealed class CompressionPostProcessGuard(string source, string output,
         try
         {
             token.ThrowIfCancellationRequested();
-            // 本轮仅有Windows句柄删除验收；其他宿主保留来源并明确报告，不走未经验证的裸删除。
-            if (!OperatingSystem.IsWindows()) return Fail("当前平台尚未支持受保护的来源后处理。");
+            // Windows和已原生验证的Linux使用各自保护器，其他宿主保留来源并明确报告。
+            if (!OperatingSystem.IsWindows() && !OperatingSystem.IsLinux()) return Fail("当前平台尚未支持受保护的来源后处理。");
             var outputs = ArchiveVolumeResolver.ResolveOutputFiles(output);
             if (_outputHashes.Count == 0 || outputs.Count != _outputHashes.Count) return Fail("已发布归档组缺失或发生变化。");
             foreach (var file in outputs)
             {
                 token.ThrowIfCancellationRequested();
-                var guard = new WindowsProtectedFile(file, false, false); locks.Add(guard);
+                var guard = ProtectedFile.Open(file, false, false); locks.Add(guard);
                 if (!_outputHashes.TryGetValue(Path.GetFileName(file), out var hash) || Hash(guard.Stream!, token) != hash)
                     return Fail("已发布归档内容发生变化。");
             }
+            var outputLocks = locks.ToArray();
             var moveTarget = Path.Combine(Path.GetDirectoryName(source)!, request.ProcessedFolderName, Path.GetFileName(source));
             if (request.Mode == PostProcessMode.Move && (File.Exists(moveTarget) || Directory.Exists(moveTarget)))
                 return [string.Format(LocalizationService.Instance.Strings.PostProcessMoveTargetExists, request.ItemLabel, moveTarget)];
@@ -57,18 +59,19 @@ internal sealed class CompressionPostProcessGuard(string source, string output,
             Move(source, root); moved = true;
             var actual = CompressionSourceSnapshot.Enumerate(root).ToDictionary(path => Path.GetRelativePath(root, path) == "." ? "" : Path.GetRelativePath(root, path), StringComparer.Ordinal);
             if (actual.Count != snapshot.Entries.Count) return Fail("来源成员已变化。");
-            var sourceLocks = new List<(string Relative, bool Directory, WindowsProtectedFile Handle)>();
+            var sourceLocks = new List<(string Relative, bool Directory, ProtectedFile Handle)>();
             foreach (var entry in snapshot.Entries)
             {
                 token.ThrowIfCancellationRequested();
                 if (!actual.TryGetValue(entry.RelativePath, out var path) ||
                     File.GetAttributes(path).HasFlag(FileAttributes.ReparsePoint) || Directory.Exists(path) != entry.IsDirectory)
                     return Fail("来源路径或类型已变化。");
-                var guard = new WindowsProtectedFile(path, entry.IsDirectory, request.Mode == PostProcessMode.Delete);
+                var guard = ProtectedFile.Open(path, entry.IsDirectory, request.Mode == PostProcessMode.Delete);
                 locks.Add(guard); sourceLocks.Add((entry.RelativePath, entry.IsDirectory, guard));
                 if (!entry.IsDirectory && Hash(guard.Stream!, token) != entry.Hash) return Fail("来源内容已变化，未归档的新内容已保留。");
             }
             token.ThrowIfCancellationRequested();
+            foreach (var handle in locks) handle.Validate();
             if (request.Mode == PostProcessMode.Move)
             {
                 // 已隔离来源关闭验证句柄后整体移动；原路径出现的新文件不会被移动。
@@ -83,6 +86,7 @@ internal sealed class CompressionPostProcessGuard(string source, string output,
                 foreach (var entry in sourceLocks.OrderBy(entry => entry.Directory).ThenByDescending(entry => entry.Relative.Length))
                 {
                     token.ThrowIfCancellationRequested();
+                    foreach (var outputLock in outputLocks) outputLock.Validate();
                     entry.Handle.Delete(); entry.Handle.Dispose(); locks.Remove(entry.Handle);
                 }
                 moved = false;

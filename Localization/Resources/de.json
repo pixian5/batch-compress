@@ -396,6 +396,20 @@
     "TooltipShowCustomPassword": "Klartextanzeige oder Maskierung des benutzerdefinierten Passworts umschalten",
     "PostProcessSkippedUpdate": "Aktualisierung erfolgreich. Da nur neuere Dateien aktualisiert werden, können aktuelle Inhalte fehlen. Die vollständige Aufnahme ist unbestätigt; die Quelle bleibt erhalten und wird weder gelöscht noch verschoben.",
     "UpdateVolumeUnsupported": "Geteilte Archive können nicht aktualisiert und vorhandene Archive nicht in Teile umgewandelt werden. Quelle und Originalarchiv bleiben erhalten. Verwenden Sie den Überschreibmodus.",
-    "PostProcessVerificationFailed": "Die Prüfung vor der Quellnachbearbeitung ist fehlgeschlagen; die Quelle bleibt erhalten: {0}"
+    "PostProcessVerificationFailed": "Die Prüfung vor der Quellnachbearbeitung ist fehlgeschlagen; die Quelle bleibt erhalten: {0}",
+    "RecoveryTitle": "Wiederherstellung",
+    "RecoveryHelp": "Datensätze, Sicherungen und erhaltene Quellen prüfen. Nur inaktive Aufgaben mit bestätigter Zuordnung wiederherstellen; unbekannte Daten bleiben erhalten.",
+    "RecoveryScan": "Aktualisieren",
+    "RecoveryRestore": "Aufgabe wiederherstellen",
+    "RecoveryActive": "Aufgabe aktiv",
+    "RecoveryInvalid": "Zur Prüfung erhalten",
+    "RecoveryPending": "Wiederherstellung möglich",
+    "RecoveryNoRecords": "Keine ausstehenden Datensätze",
+    "RecoveryCount": "{0} Datensätze gefunden",
+    "RecoveryUnregistered": "Nicht registriertes Verzeichnis: bleibt erhalten und wird nicht automatisch gelöscht",
+    "RecoveryChanged": "Datensatz geändert oder Aufgabe aktiv; erneut aktualisieren",
+    "RecoveryFinished": "Prüfung abgeschlossen; zur Kontrolle erneut aktualisieren",
+    "RecoveryConfirm": "Wiederherstellung bestätigen",
+    "RecoveryConfirmBody": "Altes Archiv oder erhaltene Quelle anhand des Datensatzes wiederherstellen und nach Erfolg Aufgabenreste entfernen. Fortfahren?"
   }
 }

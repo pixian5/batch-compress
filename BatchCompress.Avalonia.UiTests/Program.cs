@@ -12,11 +12,12 @@ using BatchCompress.Avalonia.Localization;
 using BatchCompress.Avalonia.ViewModels;
 using BatchCompress.Avalonia.Views;
 
-internal static class Program
+internal static partial class Program
 {
     [STAThread]
-    private static int Main()
+    private static int Main(string[] args)
     {
+        if (args is ["--native-background", var fixture, var language, var scale]) return RunNativeBackground(fixture, language, double.Parse(scale, System.Globalization.CultureInfo.InvariantCulture));
         AppBuilder.Configure<TestApplication>().UseHeadless(new AvaloniaHeadlessPlatformOptions())
             .SetupWithoutStarting();
         try
@@ -72,6 +73,12 @@ internal static class Program
             aboutWindow.Close();
             await about;
             Console.WriteLine("PASS 主窗口及关于弹窗");
+            var recovery = vm.ShowRecoveryCommand.ExecuteAsync(null);
+            await Until(() => window.OwnedWindows.Any());
+            Check(window.OwnedWindows.Single() is RecoveryWindow, "恢复管理实际窗口与命令绑定");
+            window.OwnedWindows.Single().Close();
+            await recovery;
+            Console.WriteLine("PASS 恢复管理窗口及记录刷新");
 
             var input = Path.Combine(root, "中文 空格.txt");
             File.WriteAllText(input, "界面输入");

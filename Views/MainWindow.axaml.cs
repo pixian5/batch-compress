@@ -381,6 +381,13 @@ public partial class MainWindow : Window
             viewModel.ShowHelpRequested = ShowHelpAsync;
             // WorkBuddy, 2026-11-16：批次 27——「关于」弹窗复用同一个 ViewModel 作为数据源。
             viewModel.ShowAboutRequested = ShowAboutAsync;
+            viewModel.ShowRecoveryRequested = async () =>
+            {
+                var dialog = new RecoveryWindow { DataContext = viewModel };
+                await dialog.ShowDialog(this);
+            };
+            viewModel.ConfirmRecoveryRequested = detail => ShowOkCancelMessageBoxAsync(
+                L.RecoveryConfirm, L.RecoveryConfirmBody + Environment.NewLine + detail);
             viewModel.HideWindowRequested = HideWindowFromViewModel;
             viewModel.ConfirmShutdownCancellationRequested = ConfirmShutdownCancellationAsync;
             viewModel.ConfirmDeleteSourceRequested = ConfirmDeleteSourceAsync;

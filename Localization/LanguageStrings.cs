@@ -508,4 +508,18 @@ public class LanguageStrings : INotifyPropertyChanged
     public string PostProcessSkippedUpdate { get; set; } = "更新成功，但仅更新较新文件可能跳过当前内容，无法确认来源已全部收入，已保留来源并禁止删除或移动。";
     public string UpdateVolumeUnsupported { get; set; } = "不支持更新已有分卷或将已有归档更新为分卷，来源和原归档已保留。请使用覆盖模式重新创建归档。";
     public string PostProcessVerificationFailed { get; set; } = "来源后处理验证未通过，来源已保留：{0}";
+    public string RecoveryTitle { get; set; } = "恢复管理";
+    public string RecoveryHelp { get; set; } = "查看登记、备份和隔离来源。仅恢复已验证归属的非活动任务；损坏或未登记内容保留供检查。";
+    public string RecoveryScan { get; set; } = "刷新记录";
+    public string RecoveryRestore { get; set; } = "恢复所选任务";
+    public string RecoveryActive { get; set; } = "任务活动中";
+    public string RecoveryInvalid { get; set; } = "保留待检查";
+    public string RecoveryPending { get; set; } = "可尝试恢复";
+    public string RecoveryNoRecords { get; set; } = "没有发现待恢复记录";
+    public string RecoveryCount { get; set; } = "发现 {0} 条恢复记录";
+    public string RecoveryUnregistered { get; set; } = "未登记目录，只读保留，不自动删除";
+    public string RecoveryChanged { get; set; } = "记录已变化或任务活动中，请刷新后重试";
+    public string RecoveryFinished { get; set; } = "恢复检查完成，请刷新确认记录与来源位置";
+    public string RecoveryConfirm { get; set; } = "确认恢复任务";
+    public string RecoveryConfirmBody { get; set; } = "将按事务记录恢复旧归档或归还隔离来源，恢复成功后清理本任务残留。继续？";
 }

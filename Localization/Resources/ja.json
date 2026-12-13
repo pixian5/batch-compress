@@ -396,6 +396,20 @@
     "TooltipShowCustomPassword": "カスタムパスワードの表示とマスクを切り替え",
     "PostProcessSkippedUpdate": "更新は成功しましたが、新しいファイルのみの更新では現在の内容がスキップされる場合があります。全内容の格納を確認できないため、元データを保持し、削除と移動を停止しました。",
     "UpdateVolumeUnsupported": "既存の分割書庫の更新、または既存書庫の分割への変更には対応していません。元データと書庫を保持しました。上書きモードで再作成してください。",
-    "PostProcessVerificationFailed": "元データの後処理検証に失敗したため、元データを保持しました：{0}"
+    "PostProcessVerificationFailed": "元データの後処理検証に失敗したため、元データを保持しました：{0}",
+    "RecoveryTitle": "復旧管理",
+    "RecoveryHelp": "記録、バックアップ、保護した元データを確認します。所有権を確認した停止中の処理のみ復旧し、不明な内容は保持します。",
+    "RecoveryScan": "記録を更新",
+    "RecoveryRestore": "選択した処理を復旧",
+    "RecoveryActive": "実行中",
+    "RecoveryInvalid": "確認のため保持",
+    "RecoveryPending": "復旧を試行可能",
+    "RecoveryNoRecords": "復旧待ちの記録はありません",
+    "RecoveryCount": "復旧記録が {0} 件あります",
+    "RecoveryUnregistered": "未登録のフォルダー：保持し、自動削除しません",
+    "RecoveryChanged": "記録が変更されたか処理中です。更新してください",
+    "RecoveryFinished": "復旧確認が完了しました。更新して場所を確認してください",
+    "RecoveryConfirm": "復旧の確認",
+    "RecoveryConfirmBody": "記録から以前の書庫または元データを復旧し、成功後にこの処理の残留を整理します。続けますか？"
   }
 }

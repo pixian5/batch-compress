@@ -31,6 +31,11 @@ internal static partial class Program
             return ExerciseProtectedRestore(restoreFixture, restorePhase);
         if (args is ["--exercise-workspace-crash", var workspaceFixture, var workspaceKind])
             return ExerciseWorkspaceCrash(workspaceFixture, workspaceKind);
+        if (args is ["--exercise-linux-lease-writer", var leasePath])
+        {
+            File.WriteAllText(leasePath, "writer after lease");
+            return 0;
+        }
 
         var tests = new (string Name, Func<Task> Run)[]
         {
@@ -227,7 +232,10 @@ internal static partial class Program
             ("命令结果取消保留来源", TestCommandOutputCancellationKeepsSources),
             ("后处理每目标取消检查", TestPostProcessChecksEachTargetCancellation),
             ("原子归档恢复中断重试", TestAtomicCompressionRestoreRetry),
-            ("已登记工作区崩溃回收", TestRegisteredWorkspaceCrashRecovery)
+            ("已登记工作区崩溃回收", TestRegisteredWorkspaceCrashRecovery),
+            ("更新归档逐成员验证后处理", TestVerifiedUpdatePostProcessing),
+            ("恢复管理范围与活动保护", TestRecoveryManagementSafety),
+            ("Linux受保护文件读租约", TestLinuxProtectedFileLease)
         };
 
         // GLM-5.3, 2026-11-03：跑完全部测试后统一输出失败汇总，CI 中一次可见所有失败项；

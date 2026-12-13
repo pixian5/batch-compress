@@ -99,10 +99,15 @@ try {
                     $report = Join-Path $fixture 'result.md'
                     $update = Invoke-Application @('compress', '--input', $source, '--output', $output, '--format', $format,
                         '--no-random-password', '--existing', 'update', $postProcess, '--report', $report, '--quiet')
-                    Assert-Boundary ($update.Exit -eq 1) "更新阻止后处理必须退出1：$format $($update.Exit) $($update.Error)"
-                    Assert-Boundary ([IO.File]::ReadAllText($payload) -eq 'current--B') '未归档来源被删除、移动或改写'
+                    $included = $offset -gt 0
+                    Assert-Boundary ($update.Exit -eq $(if ($included) { 0 } else { 1 })) "更新后处理资格退出码错误：$format $($update.Exit) $($update.Error)"
+                    if ($included) {
+                        Assert-Boundary (-not (Test-Path -LiteralPath $source)) '完整收入验证成功后未执行来源后处理'
+                    } else {
+                        Assert-Boundary ([IO.File]::ReadAllText($payload) -eq 'current--B') '未归档来源被删除、移动或改写'
+                    }
                     Assert-Boundary (Test-Path -LiteralPath $report -PathType Leaf) '缺少结果报告'
-                    if ($format -ne 'rar' -or $directorySource -or $offset -gt 0) {
+                    if (-not $included -and ($format -ne 'rar' -or $directorySource)) {
                         Assert-Boundary (([IO.File]::ReadAllText($report)).Contains('已保留来源')) '报告未说明更新后来源保留'
                     }
                     $archive = Join-Path $output ((Split-Path -Leaf $source) + '.' + $format)

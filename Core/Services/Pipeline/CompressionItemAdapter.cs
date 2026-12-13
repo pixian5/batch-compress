@@ -286,7 +286,7 @@ internal sealed class CompressionItemAdapter : IBatchItemAdapter<string>
         // 更新会替换唯一旧归档，真实引擎必须完成完整性校验后才能发布。
         if (updating) item.Options.TestArchive = true;
         var input = item.SourcePath;
-        if (item.RequiresSourceProtection && !updating)
+        if (item.RequiresSourceProtection)
         {
             CompressionSourceSnapshot snapshot;
             try
@@ -308,13 +308,23 @@ internal sealed class CompressionItemAdapter : IBatchItemAdapter<string>
         cancellationToken.ThrowIfCancellationRequested();
         if (result.Success)
         {
+            // 更新可能跳过部分输入，只有逐成员解包内容一致才授予来源删除/移动资格。
+            string? updatePreservation = null;
+            if (updating && item.PostProcessGuard is not null)
+            {
+                var complete = await ArchiveSourceVerification.MatchesAsync(_archiveEngine, workspace.OutputPath,
+                    item.Options, item.PostProcessGuard.Snapshot,
+                    Path.Combine(Path.GetDirectoryName(workspace.OutputPath)!, "verify"), cancellationToken).ConfigureAwait(false);
+                if (!complete) updatePreservation = L.PostProcessSkippedUpdate;
+            }
             if (item.PostProcessGuard is not null)
                 await item.PostProcessGuard.CaptureOutputsAsync(workspace.OutputPath, cancellationToken).ConfigureAwait(false);
             _protectedSources?.EnsureOutputSafe(item.OutputPath);
             await workspace.PublishAsync(item.OutputPath, transaction, _protectedSources, cancellationToken).ConfigureAwait(false);
             Log(LogLevel.Debug, $"压缩私有结果发布完成：{item.OutputPath}");
-            // 工具返回0和完整性校验均不证明跳过的来源已收入，所有既有归档更新保守保留来源。
-            if (updating) result = result with { SourcePreservationReason = L.PostProcessSkippedUpdate };
+            // 工具返回0不等于收入证明；已要求后处理且逐成员验证通过时，才解除更新来源保留限制。
+            if (updating) result = result with { SourcePreservationReason = item.PostProcessGuard is null
+                ? L.PostProcessSkippedUpdate : updatePreservation };
         }
         return result;
     }

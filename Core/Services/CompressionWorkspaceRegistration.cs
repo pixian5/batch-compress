@@ -13,7 +13,7 @@ internal sealed class CompressionWorkspaceRegistration : IDisposable
     private readonly FileStream _lease;
     private readonly Registration _record;
     private bool _preserve;
-    private static string Registry => Path.Combine(ApplicationDataDirectory.ResolveLocalDataRoot(), "BatchCompress", "CompressionWorkspaces");
+    internal static string Registry => Path.Combine(ApplicationDataDirectory.ResolveLocalDataRoot(), "BatchCompress", "CompressionWorkspaces");
 
     internal CompressionWorkspaceRegistration(string output, string workspace, string? temporary = null, string? originalSource = null)
     {

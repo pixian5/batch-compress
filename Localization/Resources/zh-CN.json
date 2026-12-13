@@ -396,6 +396,20 @@
     "TooltipShowCustomPassword": "切换自定义密码的明文显示或掩码隐藏",
     "PostProcessSkippedUpdate": "更新成功，但仅更新较新文件可能跳过当前内容，无法确认来源已全部收入，已保留来源并禁止删除或移动。",
     "UpdateVolumeUnsupported": "不支持更新已有分卷或将已有归档更新为分卷，来源和原归档已保留。请使用覆盖模式重新创建归档。",
-    "PostProcessVerificationFailed": "来源后处理验证未通过，来源已保留：{0}"
+    "PostProcessVerificationFailed": "来源后处理验证未通过，来源已保留：{0}",
+    "RecoveryTitle": "恢复管理",
+    "RecoveryHelp": "查看登记、备份和隔离来源。仅恢复已验证归属的非活动任务；损坏或未登记内容保留供检查。",
+    "RecoveryScan": "刷新记录",
+    "RecoveryRestore": "恢复所选任务",
+    "RecoveryActive": "任务活动中",
+    "RecoveryInvalid": "保留待检查",
+    "RecoveryPending": "可尝试恢复",
+    "RecoveryNoRecords": "没有发现待恢复记录",
+    "RecoveryCount": "发现 {0} 条恢复记录",
+    "RecoveryUnregistered": "未登记目录，只读保留，不自动删除",
+    "RecoveryChanged": "记录已变化或任务活动中，请刷新后重试",
+    "RecoveryFinished": "恢复检查完成，请刷新确认记录与来源位置",
+    "RecoveryConfirm": "确认恢复任务",
+    "RecoveryConfirmBody": "将按事务记录恢复旧归档或归还隔离来源，恢复成功后清理本任务残留。继续？"
   }
 }
