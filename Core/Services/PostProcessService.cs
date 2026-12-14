@@ -8,6 +8,11 @@ using Microsoft.Extensions.Logging;
 
 namespace BatchCompress.Avalonia.Core.Services;
 
+// GPT-6：压缩和解压各自提供内容证明，通用管线不再绕过受保护后处理。
+internal interface IPostProcessGuard
+{
+    IReadOnlyList<string> Apply(PostProcessRequest request, CancellationToken token);
+}
 /// <summary>
 /// 后处理模式：无、删除源、移动源到已处理目录。
 /// </summary>
@@ -43,7 +48,7 @@ public sealed record PostProcessRequest(
     bool PreflightWholeGroup)
 {
     // GPT-6：压缩的来源/产物验证和安全暂存由专用保护器执行，禁止先验证再裸删原路径。
-    internal CompressionPostProcessGuard? Guard { get; init; }
+    internal IPostProcessGuard? Guard { get; init; }
 }
 
 /// <summary>

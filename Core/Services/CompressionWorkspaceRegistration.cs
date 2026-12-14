@@ -52,22 +52,24 @@ internal sealed class CompressionWorkspaceRegistration : IDisposable
         }
     }
 
-    internal static void Recover(string output, Action<string> warn, ProtectedCompressionSources? protection, CancellationToken token)
+    internal static void Recover(string output, Action<string> warn, ProtectedCompressionSources? protection, CancellationToken token,
+        string? selectedReference = null, Action? validateSelection = null)
     {
         if (!Directory.Exists(Registry)) return;
         foreach (var registration in Directory.EnumerateFiles(Registry, "*.json"))
         {
             token.ThrowIfCancellationRequested();
+            if (selectedReference is not null && !VolumeAwarePathComparer.Instance.Equals(registration, selectedReference)) continue;
             FileStream lease;
             try { lease = new FileStream(registration + ".lock", FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None); }
             catch (IOException) { continue; }
             using (lease)
             {
+                validateSelection?.Invoke();
                 try
                 {
                     if (!File.Exists(registration)) continue;
-                    var record = JsonSerializer.Deserialize<Registration>(File.ReadAllText(registration));
-                    if (record is null || !Valid(record)) { warn($"保留无效工作区登记：{registration}"); continue; }
+                    var record = ReadValid(registration);
                     if (!VolumeAwarePathComparer.Instance.Equals(record.Output, Path.GetFullPath(output))) continue;
                     // 归档事务仍需要暂存源判断已发布成员，恢复完成前不能清理它。
                     if (File.Exists(record.Output + CompressionOutputTransaction.JournalSuffix)) continue;
@@ -102,6 +104,16 @@ internal sealed class CompressionWorkspaceRegistration : IDisposable
         }
     }
 
+    internal static Registration ReadValid(string path)
+    {
+        var record = JsonSerializer.Deserialize<Registration>(File.ReadAllText(path));
+        if (record is null || !Valid(record) || Path.GetFileName(path) !=
+            "workspace-" + Path.GetFileName(record.Workspace).Split('-')[^1] + ".json" ||
+            record.OriginalSource is not null && !Path.IsPathFullyQualified(record.OriginalSource))
+            throw new IOException($"工作区登记无效，保留待检查：{path}");
+        return record;
+    }
+
     private static bool Valid(Registration record)
     {
         if (!Path.IsPathFullyQualified(record.Output) || !SafeDirectory(record.Workspace,
@@ -120,7 +132,7 @@ internal sealed class CompressionWorkspaceRegistration : IDisposable
         return !Directory.Exists(directory) || !File.GetAttributes(directory).HasFlag(FileAttributes.ReparsePoint);
     }
 
-    private sealed class Registration
+    internal sealed class Registration
     {
         public string Output { get; set; } = "";
         public string Workspace { get; set; } = "";

@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
+using System.Threading;
 
 namespace BatchCompress.Avalonia.Core.Services.Pipeline;
 
@@ -99,8 +100,9 @@ internal sealed class CompressionOutputTransaction : IDisposable
         Restore();
     }
 
-    private void Restore()
+    private void Restore(CancellationToken token = default)
     {
+        token.ThrowIfCancellationRequested();
         if (_journal.State == "writing")
         {
             // 在删除新残片前确认旧卷均可恢复；备份缺失时保留现状并阻止继续覆盖。
@@ -115,6 +117,7 @@ internal sealed class CompressionOutputTransaction : IDisposable
                 : _journal.OutputNames.Select(name => Path.Combine(_directory, name));
             foreach (var output in newOutputs)
             {
+                token.ThrowIfCancellationRequested();
                 // 私有源仍在说明发布移动尚未发生，不能删除此时由别的进程创建的目标。
                 if (_journal.StagingDirectory is not null &&
                     File.Exists(Path.Combine(_journal.StagingDirectory, Path.GetFileName(output)))) continue;
@@ -130,6 +133,7 @@ internal sealed class CompressionOutputTransaction : IDisposable
             if (_journal.RestoreId is null) { _journal.RestoreId = Guid.NewGuid().ToString("N"); Save(); }
             foreach (var name in _journal.OriginalNames)
             {
+                token.ThrowIfCancellationRequested();
                 var original = Path.Combine(_directory, name);
                 var backup = original + OutputBackupRecovery.BackupSuffix;
                 if (!File.Exists(backup))
@@ -141,7 +145,7 @@ internal sealed class CompressionOutputTransaction : IDisposable
                 // 不能为恢复旧包覆盖另一个进程刚写入的文件；备份与工作区留待检查。
                 if (_journal.StagingDirectory is not null && (File.Exists(original) || Directory.Exists(original)))
                 {
-                    if (SameContent(original, backup)) continue;
+                    if (SameContent(original, backup, token)) continue;
                     throw new IOException($"归档恢复目标被其他内容占用，已保留目标、备份与工作区：{original}");
                 }
                 // 直到 rolled-back 状态持久化之前保留备份，恢复中再次中断也能安全重试。
@@ -155,11 +159,13 @@ internal sealed class CompressionOutputTransaction : IDisposable
                     int count;
                     while ((count = source.Read(buffer)) > 0)
                     {
+                        token.ThrowIfCancellationRequested();
                         restored.Write(buffer, 0, count);
                         _trace?.Invoke($"恢复副本复制进度：{temporary}；字节：{restored.Position}");
                     }
                     restored.Flush(true);
                 }
+                token.ThrowIfCancellationRequested();
                 _trace?.Invoke($"恢复副本已落盘：{temporary}");
                 // 私有目录事务必须拒绝外部占用；旧版无目录的记录按既有逻辑覆盖已知残片。
                 File.Move(temporary, original, overwrite: _journal.StagingDirectory is null);
@@ -172,7 +178,7 @@ internal sealed class CompressionOutputTransaction : IDisposable
         CleanupCompletedTransaction();
     }
 
-    private static bool SameContent(string left, string right)
+    private static bool SameContent(string left, string right, CancellationToken token)
     {
         if (!File.Exists(left)) return false;
         using var first = new FileStream(left, FileMode.Open, FileAccess.Read, FileShare.Read);
@@ -182,6 +188,7 @@ internal sealed class CompressionOutputTransaction : IDisposable
         var secondBuffer = new byte[81920];
         while (first.Position < first.Length)
         {
+            token.ThrowIfCancellationRequested();
             var size = (int)Math.Min(firstBuffer.Length, first.Length - first.Position);
             first.ReadExactly(firstBuffer.AsSpan(0, size));
             second.ReadExactly(secondBuffer.AsSpan(0, size));
@@ -239,11 +246,12 @@ internal sealed class CompressionOutputTransaction : IDisposable
         }
     }
 
-    internal static bool Recover(string journalPath, ISet<string> ownedBackups, ProtectedCompressionSources? protection = null)
+    internal static bool Recover(string journalPath, ISet<string> ownedBackups, ProtectedCompressionSources? protection = null,
+        CancellationToken token = default, Action? validateSelection = null, Action<string>? trace = null)
     {
         var directory = Path.GetDirectoryName(journalPath)!;
         using var transaction = new CompressionOutputTransaction(
-            journalPath[..^JournalSuffix.Length], []);
+            journalPath[..^JournalSuffix.Length], [], trace: trace);
         try
         {
             transaction._lease = AcquireLease(journalPath);
@@ -254,6 +262,8 @@ internal sealed class CompressionOutputTransaction : IDisposable
             return false;
         }
 
+        token.ThrowIfCancellationRequested();
+        validateSelection?.Invoke();
         if (!File.Exists(journalPath)) return true;
         transaction._journal = ReadJournal(journalPath);
         protection?.EnsureUnprotected(journalPath);
@@ -269,9 +279,11 @@ internal sealed class CompressionOutputTransaction : IDisposable
         if (transaction._journal.State == "committed")
             transaction.CleanupCompletedTransaction();
         else
-            transaction.Restore();
+            transaction.Restore(token);
         return true;
     }
+
+    internal static string Inspect(string path) => ReadJournal(path).State;
 
     private static Journal ReadJournal(string path)
     {

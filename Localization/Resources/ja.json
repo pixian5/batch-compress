@@ -410,6 +410,11 @@
     "RecoveryChanged": "記録が変更されたか処理中です。更新してください",
     "RecoveryFinished": "復旧確認が完了しました。更新して場所を確認してください",
     "RecoveryConfirm": "復旧の確認",
-    "RecoveryConfirmBody": "記録から以前の書庫または元データを復旧し、成功後にこの処理の残留を整理します。続けますか？"
+    "RecoveryConfirmBody": "記録から以前の書庫または元データを復旧し、成功後にこの処理の残留を整理します。続けますか？",
+    "SafetySourceChanged": "元データの内容、時刻または属性が変更されました。元データを保持しました。",
+    "SafetyOutputChanged": "最終出力ですべての展開内容を確認できないため、書庫を保持しました。",
+    "SafetyUnsupportedStream": "現在の書庫処理で保存できない代替データストリームがあるため、元データを保持しました。",
+    "RecoveryCompleted": "選択した処理を復旧しました。",
+    "RecoveryBlocked": "復旧は未完了です。記録と残りのコピーを保持しました。詳細を確認してください。"
   }
 }

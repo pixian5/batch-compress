@@ -410,6 +410,11 @@
     "RecoveryChanged": "記錄已變更或工作執行中，請重新整理",
     "RecoveryFinished": "復原檢查完成，請重新整理確認位置",
     "RecoveryConfirm": "確認復原工作",
-    "RecoveryConfirmBody": "將依記錄復原舊封存檔或隔離來源，成功後清理本工作殘留。繼續？"
+    "RecoveryConfirmBody": "將依記錄復原舊封存檔或隔離來源，成功後清理本工作殘留。繼續？",
+    "SafetySourceChanged": "來源內容、時間或屬性發生變化，已保留來源。",
+    "SafetyOutputChanged": "無法證明全部擷取內容仍在最終輸出中，已保留封存。",
+    "SafetyUnsupportedStream": "來源含目前格式流程未支援的替代資料流，已保留來源。",
+    "RecoveryCompleted": "所選工作復原完成。",
+    "RecoveryBlocked": "復原尚未完成，記錄和剩餘副本已保留，請檢查詳情。"
   }
 }

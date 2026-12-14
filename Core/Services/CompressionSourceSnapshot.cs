@@ -26,16 +26,19 @@ internal sealed record CompressionSourceSnapshot(string Path, bool IsDirectory, 
     {
         token.ThrowIfCancellationRequested();
         var attributes = File.GetAttributes(source);
+        FileSafetyMetadata.EnsureNoAlternateStreams(source);
+        var metadata = FileSafetyMetadata.Read(source);
         // 需要破坏性后处理时保守拒绝链接，避免复制跟随链接而删除了未收入的树。
         if (attributes.HasFlag(FileAttributes.ReparsePoint)) throw new IOException($"来源含链接，无法确认安全后处理：{source}");
         if (attributes.HasFlag(FileAttributes.Directory))
         {
             Directory.CreateDirectory(target);
-            entries.Add(new(relative, true, ""));
+            entries.Add(new(relative, true, "", metadata));
             foreach (var child in Directory.EnumerateFileSystemEntries(source).Order(StringComparer.Ordinal))
                 await Copy(child, System.IO.Path.Combine(target, System.IO.Path.GetFileName(child)),
                     System.IO.Path.Combine(relative, System.IO.Path.GetFileName(child)), entries, token).ConfigureAwait(false);
-            Directory.SetLastWriteTimeUtc(target, Directory.GetLastWriteTimeUtc(source));
+            metadata.Verify(source);
+            Directory.SetLastWriteTimeUtc(target, metadata.LastWriteUtc);
         }
         else
         {
@@ -47,9 +50,10 @@ internal sealed record CompressionSourceSnapshot(string Path, bool IsDirectory, 
                 await input.CopyToAsync(output, token).ConfigureAwait(false);
                 await output.FlushAsync(token).ConfigureAwait(false);
             }
-            File.SetLastWriteTimeUtc(target, File.GetLastWriteTimeUtc(source));
+            metadata.Verify(source);
+            File.SetLastWriteTimeUtc(target, metadata.LastWriteUtc);
             await using var copied = File.OpenRead(target);
-            entries.Add(new(relative, false, Convert.ToHexString(await SHA256.HashDataAsync(copied, token).ConfigureAwait(false))));
+            entries.Add(new(relative, false, Convert.ToHexString(await SHA256.HashDataAsync(copied, token).ConfigureAwait(false)), metadata));
         }
     }
 
@@ -68,4 +72,4 @@ internal sealed record CompressionSourceSnapshot(string Path, bool IsDirectory, 
     }
 }
 
-internal sealed record CompressionSourceEntry(string RelativePath, bool IsDirectory, string Hash);
+internal sealed record CompressionSourceEntry(string RelativePath, bool IsDirectory, string Hash, FileSafetyMetadata Metadata);

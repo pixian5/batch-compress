@@ -27,8 +27,11 @@ internal sealed class ExtractionOutputTransaction : IDisposable
     private readonly List<string> _createdDirectories = new();
     private bool _preserveWorkspace;
     private ExtractionRecoveryJournal? _journal;
+    private readonly Dictionary<string, string> _publishedNames = new(StringComparer.Ordinal);
 
     public string StagingDirectory { get; }
+    internal string ResolvePublishedPath(string relative) => _publishedNames.TryGetValue(relative, out var target)
+        ? target : Path.Combine(_outputDirectory, relative);
 
     public ExtractionOutputTransaction(string outputDirectory, Action<string> warn, Action<string>? trace = null,
         string? registryDirectory = null, ProtectedArchiveInputs? protectedInputs = null,
@@ -62,11 +65,12 @@ internal sealed class ExtractionOutputTransaction : IDisposable
         CancellationToken cancellationToken) =>
         Task.Run(() => CommitOnWorkerAsync(mode, renameConflicts, cancellationToken), cancellationToken);
 
-    internal Task RecoverOnlyAsync(CancellationToken cancellationToken) =>
-        Task.Run(() => CommitOnWorkerAsync(ExistingFileMode.Overwrite, false, cancellationToken, recoverOnly: true), cancellationToken);
+    internal Task RecoverOnlyAsync(CancellationToken cancellationToken, string? selectedReference = null, Action? validateSelection = null) =>
+        Task.Run(() => CommitOnWorkerAsync(ExistingFileMode.Overwrite, false, cancellationToken, recoverOnly: true,
+            selectedReference, validateSelection), cancellationToken);
 
     private async Task CommitOnWorkerAsync(ExistingFileMode mode, bool renameConflicts, CancellationToken cancellationToken,
-        bool recoverOnly = false)
+        bool recoverOnly = false, string? selectedReference = null, Action? validateSelection = null)
     {
         var elapsed = Stopwatch.StartNew();
         await CommitGate.WaitAsync(cancellationToken).ConfigureAwait(false);
@@ -76,7 +80,8 @@ internal sealed class ExtractionOutputTransaction : IDisposable
             _trace?.Invoke($"解压提交锁已获得：{_outputDirectory}；等待毫秒：{elapsed.ElapsedMilliseconds}");
             try
             {
-                RecoverPending(cancellationToken);
+                validateSelection?.Invoke(); // 持有跨进程提交锁后，才接受用户选择的记录版本。
+                RecoverPending(cancellationToken, selectedReference);
                 if (recoverOnly) return;
                 _protectedInputs?.Validate(StagingDirectory, _outputDirectory, cancellationToken);
                 CommitWithJournal(mode, renameConflicts, cancellationToken);
@@ -199,6 +204,7 @@ internal sealed class ExtractionOutputTransaction : IDisposable
 
     private void PublishEntry(string source, string target, bool targetExists)
     {
+        _publishedNames[Path.GetRelativePath(StagingDirectory, source)] = target;
         _protectedCompressionSources?.EnsureUnprotected(target,
             includeDescendants: File.GetAttributes(source).HasFlag(FileAttributes.Directory));
         _protectedInputs?.EnsureUnprotected(target,
@@ -235,10 +241,15 @@ internal sealed class ExtractionOutputTransaction : IDisposable
         _createdDirectories.Add(directory);
     }
 
-    private void RecoverPending(CancellationToken cancellationToken)
+    private void RecoverPending(CancellationToken cancellationToken, string? selectedReference = null)
     {
-        foreach (var pending in ExtractionRecoveryJournal.Find(_registryDirectory, _outputDirectory, _warn))
+        // 手动恢复仅解析用户确认的记录，不能顺便隔离或恢复其他登记。
+        var candidates = selectedReference is null
+            ? ExtractionRecoveryJournal.Find(_registryDirectory, _outputDirectory, _warn)
+            : [ExtractionRecoveryJournal.ReadPending(selectedReference)];
+        foreach (var pending in candidates)
         {
+            if (selectedReference is not null && pending.Reference != selectedReference) continue;
             cancellationToken.ThrowIfCancellationRequested();
             ValidatePending(pending);
             if (!pending.Committed)
@@ -264,7 +275,7 @@ internal sealed class ExtractionOutputTransaction : IDisposable
         }
     }
 
-    private void ValidatePending(ExtractionRecoveryJournal.Pending pending)
+    internal static void ValidatePending(ExtractionRecoveryJournal.Pending pending)
     {
         var staging = Path.Combine(pending.Workspace, "files");
         var parent = Path.GetDirectoryName(pending.Workspace)!;

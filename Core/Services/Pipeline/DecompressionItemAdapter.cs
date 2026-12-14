@@ -24,6 +24,7 @@ internal sealed class PreparedDecompressionItem : PreparedBatchItem
 
     /// <summary>原始 TXT 条目（保留条目密码与列表大小回退）。</summary>
     public required FileEntry Entry { get; init; }
+    public IPostProcessGuard? PostProcessGuard { get; set; }
 
     public override string BuildFailedLogMessage(string? errorMessage) =>
         $"Extraction failed: {DisplayName} - {errorMessage}";
@@ -205,13 +206,40 @@ internal sealed class DecompressionItemAdapter : IBatchItemAdapter<FileEntry>
             using var transaction = new ExtractionOutputTransaction(
                 outputDirectory, message => Log(LogLevel.Warning, message), message => Log(LogLevel.Debug, message),
                 protectedInputs: _protectedInputs);
+            // GPT-6：需要移除归档时只读取冻结整组副本，来源变化不能影响已完成的提取证明。
+            using var inputWorkspace = _options.DeleteSourceAfter || _options.MoveSourceAfter
+                ? new CompressionUpdateWorkspace(prepared.ArchivePath, message => Log(LogLevel.Warning, message)) : null;
+            var inputs = new List<(string Source, CompressionSourceSnapshot Snapshot)>();
+            var entryPath = prepared.ArchivePath;
+            if (inputWorkspace is not null)
+            {
+                foreach (var source in prepared.Resolved.FilesForPostProcessing)
+                {
+                    var snapshot = await CompressionSourceSnapshot.CopyAsync(source,
+                        Path.Combine(Path.GetDirectoryName(inputWorkspace.OutputPath)!, "inputs"), cancellationToken).ConfigureAwait(false);
+                    inputs.Add((source, snapshot));
+                    if (VolumeAwarePathComparer.Instance.Equals(source, prepared.ArchivePath)) entryPath = snapshot.Path;
+                }
+            }
             // GPT-6, 2026-12-12：引擎失败/取消只影响私有暂存目录，绝不扫描并清理共享输出。
             result = await _archiveEngine.ExtractAsync(
-                prepared.ArchivePath, transaction.StagingDirectory, prepared.Options, cancellationToken);
+                entryPath, transaction.StagingDirectory, prepared.Options, cancellationToken);
             if (result.Success)
             {
+                ExtractionContentProof? proof = null;
+                string? preservation = null;
+                if (inputWorkspace is not null)
+                {
+                    try { proof = await ExtractionContentProof.CaptureAsync(transaction.StagingDirectory, cancellationToken).ConfigureAwait(false); }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException)
+                    { preservation = ex.Message; }
+                }
                 await transaction.CommitAsync(prepared.Options.ExistingFileMode,
                     result.RenameConflictingExtractedFiles, cancellationToken);
+                if (proof is not null)
+                    prepared.PostProcessGuard = new ExtractionPostProcessGuard(outputDirectory, proof,
+                        relative => transaction.ResolvePublishedPath(relative), inputs, message => Log(LogLevel.Warning, message));
+                if (preservation is not null) result = result with { SourcePreservationReason = preservation };
             }
             return result;
         }
@@ -263,7 +291,7 @@ internal sealed class DecompressionItemAdapter : IBatchItemAdapter<FileEntry>
             "【已解压】",
             L.PostProcessItemDecompressionArchive,
             PostProcessItemKind.DecompressionArchive,
-            PreflightWholeGroup: true);
+            PreflightWholeGroup: true) { Guard = prepared.PostProcessGuard };
     }
 
     public void OnExecutionFailed(PreparedBatchItem item)

@@ -528,6 +528,8 @@ internal static partial class Program
                 File.WriteAllText(Path.Combine(root, name), name);
             }
 
+            // GPT-6：后处理必须有实际提取内容证明，不能只由替身报告成功。
+            engine.WriteRealOutput = true;
             await service.BatchDecompressAsync(
                 [new FileEntry { FilePath = Path.Combine(root, group[0]), FileSize = 3 }],
                 new BatchOperationOptions

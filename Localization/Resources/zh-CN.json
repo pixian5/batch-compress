@@ -410,6 +410,11 @@
     "RecoveryChanged": "记录已变化或任务活动中，请刷新后重试",
     "RecoveryFinished": "恢复检查完成，请刷新确认记录与来源位置",
     "RecoveryConfirm": "确认恢复任务",
-    "RecoveryConfirmBody": "将按事务记录恢复旧归档或归还隔离来源，恢复成功后清理本任务残留。继续？"
+    "RecoveryConfirmBody": "将按事务记录恢复旧归档或归还隔离来源，恢复成功后清理本任务残留。继续？",
+    "SafetySourceChanged": "来源内容、时间或属性发生变化，已保留来源。",
+    "SafetyOutputChanged": "无法证明全部提取内容仍在最终输出中，已保留归档。",
+    "SafetyUnsupportedStream": "来源含当前格式流程未支持的备用数据流，已保留来源。",
+    "RecoveryCompleted": "所选任务恢复完成。",
+    "RecoveryBlocked": "恢复尚未完成，记录和剩余副本已保留，请检查详情。"
   }
 }

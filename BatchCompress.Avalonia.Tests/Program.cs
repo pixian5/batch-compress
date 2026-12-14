@@ -235,7 +235,13 @@ internal static partial class Program
             ("已登记工作区崩溃回收", TestRegisteredWorkspaceCrashRecovery),
             ("更新归档逐成员验证后处理", TestVerifiedUpdatePostProcessing),
             ("恢复管理范围与活动保护", TestRecoveryManagementSafety),
-            ("Linux受保护文件读租约", TestLinuxProtectedFileLease)
+            ("Linux受保护文件读租约", TestLinuxProtectedFileLease),
+            ("解压后处理逐成员发布证明", TestExtractionPostProcessContentProof),
+            ("解压后来源替换与输出变化保护", TestExtractionPostProcessChangedPaths),
+            ("来源时间属性与备用数据流保护", TestSourceMetadataAndAlternateStreams),
+            ("恢复记录变化完整校验与结果状态", TestRecoverySelectionAndValidation),
+            ("解压目录分卷及并发后处理", TestExtractionDirectoryVolumesAndConcurrency),
+            ("恢复复制取消后完整重试", TestRecoveryCopyCancellationRetry)
         };
 
         // GLM-5.3, 2026-11-03：跑完全部测试后统一输出失败汇总，CI 中一次可见所有失败项；
@@ -611,6 +617,7 @@ internal static partial class Program
                 return Task.FromResult(new ArchiveResult { Success = false, ErrorMessage = "scripted failure" });
             }
 
+            if (WriteRealOutput) File.WriteAllText(Path.Combine(outputDir, "payload.txt"), "测试提取内容");
             return Task.FromResult(new ArchiveResult { Success = true });
         }
     }

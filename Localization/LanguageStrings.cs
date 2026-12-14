@@ -522,4 +522,9 @@ public class LanguageStrings : INotifyPropertyChanged
     public string RecoveryFinished { get; set; } = "恢复检查完成，请刷新确认记录与来源位置";
     public string RecoveryConfirm { get; set; } = "确认恢复任务";
     public string RecoveryConfirmBody { get; set; } = "将按事务记录恢复旧归档或归还隔离来源，恢复成功后清理本任务残留。继续？";
+    public string SafetySourceChanged { get; set; } = "来源内容、时间或属性发生变化，已保留来源。";
+    public string SafetyOutputChanged { get; set; } = "无法证明全部提取内容仍在最终输出中，已保留归档。";
+    public string SafetyUnsupportedStream { get; set; } = "来源含当前格式流程未支持的备用数据流，已保留来源。";
+    public string RecoveryCompleted { get; set; } = "所选任务恢复完成。";
+    public string RecoveryBlocked { get; set; } = "恢复尚未完成，记录和剩余副本已保留，请检查详情。";
 }

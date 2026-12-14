@@ -134,6 +134,16 @@ internal sealed class ExtractionRecoveryJournal : IDisposable
                 !FileSystemPathIdentity.IsSameOrDescendant(item.Output, output, output))
                 continue;
 
+            yield return ReadPending(reference);
+        }
+    }
+
+    // GPT-6：列表和执行共用同一只读解析，不能由管理界面另猜字段是否合法。
+    internal static Pending ReadPending(string reference)
+    {
+            var item = JsonSerializer.Deserialize<Registration>(File.ReadAllText(reference));
+            if (item is null || !Path.IsPathFullyQualified(item.Output) || !Path.IsPathFullyQualified(item.Workspace))
+                throw new IOException($"解压恢复登记无效：{reference}");
             var workspace = item.Workspace;
             var name = Path.GetFileName(workspace);
             var parent = Path.GetDirectoryName(workspace);
@@ -146,8 +156,7 @@ internal sealed class ExtractionRecoveryJournal : IDisposable
                 throw new IOException($"解压恢复登记路径无效：{reference}");
             if (Directory.Exists(workspace + ".cleanup") && !Directory.Exists(workspace))
             {
-                yield return new Pending(workspace, item.Output, reference, [], true);
-                continue;
+                return new Pending(workspace, item.Output, reference, [], true);
             }
 
             var journal = Path.Combine(workspace, JournalName);
@@ -172,8 +181,21 @@ internal sealed class ExtractionRecoveryJournal : IDisposable
 
             var marker = Path.Combine(workspace, CommitName);
             var committed = File.Exists(marker) && !File.GetAttributes(marker).HasFlag(FileAttributes.ReparsePoint);
-            yield return new Pending(workspace, item.Output, reference, entries, committed);
+            var pending = new Pending(workspace, item.Output, reference, entries, committed);
+            ExtractionOutputTransaction.ValidatePending(pending);
+            return pending;
+    }
+
+    internal static bool IsCommitActive()
+    {
+        using var mutex = new Mutex(false, "BatchCompress.ExtractionCommit.v1");
+        var acquired = false;
+        try
+        {
+            try { acquired = mutex.WaitOne(0); } catch (AbandonedMutexException) { acquired = true; }
+            return !acquired;
         }
+        finally { if (acquired) mutex.ReleaseMutex(); }
     }
 
     private static void HandleInvalidRegistration(string reference, string output, Action<string> warn, Exception error)

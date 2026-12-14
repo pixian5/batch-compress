@@ -79,6 +79,27 @@ internal static partial class Program
             window.OwnedWindows.Single().Close();
             await recovery;
             Console.WriteLine("PASS 恢复管理窗口及记录刷新");
+            var cancelledScan = vm.ShowRecoveryCommand.ExecuteAsync(null);
+            Check(vm.IsOperating, "恢复扫描必须进入可取消生命周期");
+            vm.CancelOperationCommand.Execute(null);
+            await cancelledScan;
+            await Tick();
+            Check(!vm.IsOperating && !window.OwnedWindows.Any(), "取消扫描不应出现迟到恢复窗口");
+            Console.WriteLine("PASS 恢复扫描取消与零迟到弹窗");
+            var recoveryOutput = Path.Combine(root, "recovery-output"); Directory.CreateDirectory(recoveryOutput);
+            var recoveryArchive = Path.Combine(recoveryOutput, "saved.7z");
+            File.WriteAllText(recoveryArchive + ".batchcompress-backup", "preserved old archive");
+            File.WriteAllText(recoveryArchive + ".batchcompress-transaction.json",
+                """{"Version":1,"OutputName":"saved.7z","OriginalNames":["saved.7z"],"State":"backing-up"}""");
+            vm.OutputPath = recoveryOutput;
+            await vm.ScanRecoveryCommand.ExecuteAsync(null);
+            vm.SelectedRecovery = vm.RecoveryRecords.Single(record => record.Output == recoveryArchive);
+            vm.ConfirmRecoveryRequested = _ => Task.FromResult(true);
+            await vm.RestoreRecoveryCommand.ExecuteAsync(null);
+            Check(File.ReadAllText(recoveryArchive) == "preserved old archive", "界面恢复必须还原旧包");
+            Check(!vm.RecoveryRecords.Any(record => record.Output == recoveryArchive) && vm.SelectedRecovery is null,
+                "恢复结束必须刷新列表和选择状态");
+            Console.WriteLine("PASS 恢复完成状态与列表自动刷新");
 
             var input = Path.Combine(root, "中文 空格.txt");
             File.WriteAllText(input, "界面输入");

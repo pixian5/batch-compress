@@ -11,7 +11,7 @@ namespace BatchCompress.Avalonia.Core.Services;
 
 // GPT-6：来源先隔离再验证；Windows共享保护与Linux读租约分别保护产物，关键步骤复核路径身份。
 internal sealed class CompressionPostProcessGuard(string source, string output,
-    CompressionSourceSnapshot snapshot, Action<string> warn)
+    CompressionSourceSnapshot snapshot, Action<string> warn) : IPostProcessGuard
 {
     internal CompressionSourceSnapshot Snapshot => snapshot;
     private readonly Dictionary<string, string> _outputHashes = new(StringComparer.Ordinal);
@@ -25,7 +25,7 @@ internal sealed class CompressionPostProcessGuard(string source, string output,
         }
     }
 
-    internal IReadOnlyList<string> Apply(PostProcessRequest request, CancellationToken token)
+    public IReadOnlyList<string> Apply(PostProcessRequest request, CancellationToken token)
     {
         var locks = new List<ProtectedFile>();
         string? quarantine = null;
@@ -68,6 +68,7 @@ internal sealed class CompressionPostProcessGuard(string source, string output,
                     return Fail("来源路径或类型已变化。");
                 var guard = ProtectedFile.Open(path, entry.IsDirectory, request.Mode == PostProcessMode.Delete);
                 locks.Add(guard); sourceLocks.Add((entry.RelativePath, entry.IsDirectory, guard));
+                entry.Metadata.Verify(path);
                 if (!entry.IsDirectory && Hash(guard.Stream!, token) != entry.Hash) return Fail("来源内容已变化，未归档的新内容已保留。");
             }
             token.ThrowIfCancellationRequested();

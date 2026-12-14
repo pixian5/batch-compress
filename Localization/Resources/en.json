@@ -410,6 +410,11 @@
     "RecoveryChanged": "The record changed or the task is active; refresh and retry",
     "RecoveryFinished": "Recovery check completed; refresh to confirm source locations",
     "RecoveryConfirm": "Confirm task recovery",
-    "RecoveryConfirmBody": "Restore the old archive or preserved source using the transaction record, then clean up this task after success. Continue?"
+    "RecoveryConfirmBody": "Restore the old archive or preserved source using the transaction record, then clean up this task after success. Continue?",
+    "SafetySourceChanged": "Source content, time or attributes changed. The source has been kept.",
+    "SafetyOutputChanged": "Not all extracted content can be verified in the final output. The archive has been kept.",
+    "SafetyUnsupportedStream": "The source contains alternate data streams that this archive workflow cannot preserve. The source has been kept.",
+    "RecoveryCompleted": "The selected task has been recovered.",
+    "RecoveryBlocked": "Recovery is incomplete. Records and remaining copies have been kept; check the details."
   }
 }

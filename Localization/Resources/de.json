@@ -410,6 +410,11 @@
     "RecoveryChanged": "Datensatz geändert oder Aufgabe aktiv; erneut aktualisieren",
     "RecoveryFinished": "Prüfung abgeschlossen; zur Kontrolle erneut aktualisieren",
     "RecoveryConfirm": "Wiederherstellung bestätigen",
-    "RecoveryConfirmBody": "Altes Archiv oder erhaltene Quelle anhand des Datensatzes wiederherstellen und nach Erfolg Aufgabenreste entfernen. Fortfahren?"
+    "RecoveryConfirmBody": "Altes Archiv oder erhaltene Quelle anhand des Datensatzes wiederherstellen und nach Erfolg Aufgabenreste entfernen. Fortfahren?",
+    "SafetySourceChanged": "Quellinhalt, Zeit oder Attribute wurden geändert. Die Quelle bleibt erhalten.",
+    "SafetyOutputChanged": "Nicht alle entpackten Inhalte sind in der endgültigen Ausgabe nachweisbar. Das Archiv bleibt erhalten.",
+    "SafetyUnsupportedStream": "Die Quelle enthält alternative Datenströme, die dieser Archivablauf nicht erhalten kann. Die Quelle bleibt erhalten.",
+    "RecoveryCompleted": "Die gewählte Aufgabe wurde wiederhergestellt.",
+    "RecoveryBlocked": "Die Wiederherstellung ist unvollständig. Datensätze und übrige Kopien bleiben erhalten; bitte Details prüfen."
   }
 }

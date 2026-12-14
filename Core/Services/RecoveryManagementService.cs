@@ -2,7 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
-using System.Text.Json;
+using System.Security.Cryptography;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using BatchCompress.Avalonia.Core.Services.Pipeline;
@@ -13,13 +14,17 @@ namespace BatchCompress.Avalonia.Core.Services;
 public sealed record RecoveryRecord(string Reference, string Output, string Workspace, string Kind,
     bool Active, bool Valid, string Detail)
 {
+    public string Fingerprint { get; init; } = "";
     public bool CanRestore => Valid && !Active && Kind != "unregistered";
     public string State => Active ? LocalizationService.Instance.Strings.RecoveryActive :
         !Valid ? LocalizationService.Instance.Strings.RecoveryInvalid : LocalizationService.Instance.Strings.RecoveryPending;
     public string Summary => $"{State} | {Output}\n{Workspace}\n{Detail}";
 }
 
-// GPT-6：管理入口只展示明确范围；无效/无登记内容只读保留，恢复复用正式事务代码。
+public enum RecoveryOutcome { Completed, Partial, Blocked }
+public sealed record RecoveryResult(RecoveryOutcome Outcome, IReadOnlyList<string> Messages);
+
+// GPT-6：扫描使用正式解析器；恢复在任务锁内核对完整记录指纹，拒绝选择后变化。
 public sealed class RecoveryManagementService
 {
     public Task<IReadOnlyList<RecoveryRecord>> ScanAsync(string outputDirectory, CancellationToken token = default) =>
@@ -29,25 +34,20 @@ public sealed class RecoveryManagementService
     {
         var records = new List<RecoveryRecord>();
         var root = Path.GetFullPath(outputDirectory);
-        ReadRegistry(CompressionWorkspaceRegistration.Registry, "workspace", records, token);
-        ReadRegistry(ExtractionRecoveryJournal.DefaultRegistryDirectory(), "extraction", records, token);
+        foreach (var (registry, kind) in new[] { (CompressionWorkspaceRegistration.Registry, "workspace"),
+                     (ExtractionRecoveryJournal.DefaultRegistryDirectory(), "extraction") })
+            if (Directory.Exists(registry))
+                foreach (var path in Directory.EnumerateFiles(registry, "*.json"))
+                {
+                    token.ThrowIfCancellationRequested();
+                    records.Add(Inspect(path, kind, token));
+                }
         if (Directory.Exists(root))
         {
             foreach (var path in Directory.EnumerateFiles(root, "*" + CompressionOutputTransaction.JournalSuffix))
             {
                 token.ThrowIfCancellationRequested();
-                var output = path[..^CompressionOutputTransaction.JournalSuffix.Length];
-                var active = Active(path + ".lock");
-                try
-                {
-                    using var json = JsonDocument.Parse(File.ReadAllText(path));
-                    var state = json.RootElement.GetProperty("State").GetString() ?? "";
-                    var name = json.RootElement.GetProperty("OutputName").GetString();
-                    var valid = Path.GetFileName(output) == name;
-                    records.Add(new(path, output, root, "compression", active, valid, state));
-                }
-                catch (Exception ex) when (ex is JsonException or IOException or InvalidOperationException or KeyNotFoundException)
-                { records.Add(new(path, output, root, "compression", active, false, ex.Message)); }
+                records.Add(Inspect(path, "compression", token));
             }
             foreach (var path in Directory.EnumerateDirectories(root, ".batchcompress-*"))
             {
@@ -59,24 +59,54 @@ public sealed class RecoveryManagementService
         return records.OrderBy(record => record.Output, StringComparer.Ordinal).ToArray();
     }
 
-    private static void ReadRegistry(string registry, string kind, List<RecoveryRecord> records, CancellationToken token)
+    private static RecoveryRecord Inspect(string reference, string kind, CancellationToken token)
     {
-        if (!Directory.Exists(registry)) return;
-        foreach (var path in Directory.EnumerateFiles(registry, "*.json"))
+        var output = ""; var workspace = "";
+        var active = kind == "extraction" ? ExtractionRecoveryJournal.IsCommitActive() : Active(reference + ".lock");
+        try
+        {
+            var detail = reference;
+            if (kind == "compression")
+            {
+                output = reference[..^CompressionOutputTransaction.JournalSuffix.Length];
+                workspace = Path.GetDirectoryName(output)!;
+                detail = CompressionOutputTransaction.Inspect(reference);
+            }
+            else if (kind == "workspace")
+            {
+                var item = CompressionWorkspaceRegistration.ReadValid(reference);
+                output = item.Output; workspace = item.Workspace;
+            }
+            else
+            {
+                var item = ExtractionRecoveryJournal.ReadPending(reference);
+                output = item.Output; workspace = item.Workspace;
+            }
+            return new(reference, output, workspace, kind, active, true, detail)
+            { Fingerprint = Fingerprint(reference, kind, workspace, token) };
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        { return new(reference, output, workspace, kind, active, false, ex.Message); }
+    }
+
+    private static string Fingerprint(string reference, string kind, string workspace, CancellationToken token)
+    {
+        using var digest = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        var paths = kind == "extraction" ? new[] { reference, reference + ".scope",
+            Path.Combine(workspace, "recovery.jsonl"), Path.Combine(workspace, "committed") } : [reference];
+        var buffer = new byte[81920];
+        foreach (var path in paths)
         {
             token.ThrowIfCancellationRequested();
-            var active = kind == "workspace" && Active(path + ".lock");
-            try
-            {
-                using var json = JsonDocument.Parse(File.ReadAllText(path));
-                var output = json.RootElement.GetProperty("Output").GetString() ?? "";
-                var workspace = json.RootElement.GetProperty("Workspace").GetString() ?? "";
-                records.Add(new(path, output, workspace, kind, active,
-                    Path.IsPathFullyQualified(output) && Path.IsPathFullyQualified(workspace), path));
-            }
-            catch (Exception ex) when (ex is JsonException or IOException or InvalidOperationException or KeyNotFoundException)
-            { records.Add(new(path, "", "", kind, active, false, ex.Message)); }
+            digest.AppendData(Encoding.UTF8.GetBytes(path));
+            if (!File.Exists(path)) { digest.AppendData([0]); continue; }
+            if (File.GetAttributes(path).HasFlag(FileAttributes.ReparsePoint)) throw new IOException("恢复记录不能是链接：" + path);
+            digest.AppendData([1]);
+            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+            int count;
+            while ((count = stream.Read(buffer)) > 0) { token.ThrowIfCancellationRequested(); digest.AppendData(buffer, 0, count); }
         }
+        return Convert.ToHexString(digest.GetHashAndReset());
     }
     private static bool Active(string leasePath)
     {
@@ -85,26 +115,43 @@ public sealed class RecoveryManagementService
         catch (IOException) { return true; }
     }
 
-    public async Task<IReadOnlyList<string>> RestoreAsync(RecoveryRecord selected, CancellationToken token = default)
+    public async Task<RecoveryResult> RestoreAsync(RecoveryRecord selected, CancellationToken token = default)
     {
-        var root = selected.Kind == "compression" ? Path.GetDirectoryName(selected.Output)! :
-            selected.Kind == "workspace" ? Path.GetDirectoryName(selected.Output)! : selected.Output;
-        var live = (await ScanAsync(root, token).ConfigureAwait(false)).SingleOrDefault(record => record.Reference == selected.Reference);
-        if (live is null || !live.CanRestore || live.Output != selected.Output || live.Kind != selected.Kind)
-            throw new IOException(LocalizationService.Instance.Strings.RecoveryChanged);
-        var messages = new List<string>();
-        if (live.Kind == "extraction")
+        token.ThrowIfCancellationRequested();
+        if (!selected.CanRestore || string.IsNullOrEmpty(selected.Fingerprint)) throw Changed();
+        void Validate()
         {
-            using var transaction = new ExtractionOutputTransaction(live.Output, messages.Add);
-            await transaction.RecoverOnlyAsync(token).ConfigureAwait(false);
+            token.ThrowIfCancellationRequested();
+            var live = Inspect(selected.Reference, selected.Kind, token);
+            // 此处已经持有锁，Active是自己的租约；完整内容仍须与用户确认时一致。
+            if (!live.Valid || live.Output != selected.Output || live.Workspace != selected.Workspace ||
+                live.Fingerprint != selected.Fingerprint) throw Changed();
+        }
+        var initial = Inspect(selected.Reference, selected.Kind, token);
+        if (initial.Active) throw Changed();
+        Validate();
+        var messages = new List<string>();
+        if (selected.Kind == "extraction")
+        {
+            using var transaction = new ExtractionOutputTransaction(selected.Output, messages.Add);
+            await transaction.RecoverOnlyAsync(token, selected.Reference, Validate).ConfigureAwait(false);
         }
         else await Task.Run(() =>
         {
-            token.ThrowIfCancellationRequested();
-            var directory = Path.GetDirectoryName(live.Output)!;
-            OutputBackupRecovery.RecoverDirectory(directory, outputPath: live.Output, warn: messages.Add);
-            CompressionWorkspaceRegistration.Recover(live.Output, messages.Add, null, token);
+            if (selected.Kind == "compression")
+            {
+                if (!CompressionOutputTransaction.Recover(selected.Reference, new HashSet<string>(), token: token, validateSelection: Validate))
+                    throw Changed();
+            }
+            else CompressionWorkspaceRegistration.Recover(selected.Output, messages.Add, null, token, selected.Reference, Validate);
         }, token).ConfigureAwait(false);
-        return messages.Count == 0 ? [LocalizationService.Instance.Strings.RecoveryFinished] : messages;
+        var remains = File.Exists(selected.Reference);
+        var outcome = !remains ? RecoveryOutcome.Completed :
+            Fingerprint(selected.Reference, selected.Kind, selected.Workspace, token) != selected.Fingerprint
+                ? RecoveryOutcome.Partial : RecoveryOutcome.Blocked;
+        messages.Insert(0, outcome == RecoveryOutcome.Completed ? LocalizationService.Instance.Strings.RecoveryCompleted :
+            LocalizationService.Instance.Strings.RecoveryBlocked);
+        return new(outcome, messages);
     }
+    private static IOException Changed() => new(LocalizationService.Instance.Strings.RecoveryChanged);
 }
