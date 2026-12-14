@@ -172,6 +172,8 @@
                             </Grid>
 
                             <!-- Enclosure List -->
+                            <CheckBox Name="CompressionFullData" Content="{Binding L.PreserveFullData}" IsChecked="{Binding PreserveFullData}"
+                                      ToolTip.Tip="{Binding L.FullDataLimit}" Margin="0,4"/>
                             <StackPanel IsVisible="{Binding AddEnclosures}" Margin="0,2">
                                 <Grid ColumnDefinitions="*,Auto" RowDefinitions="Auto,*" ColumnSpacing="8">
                                     <TextBlock Grid.Column="0" Text="{Binding L.AttachmentDirectoryLabel}" VerticalAlignment="Center" ToolTip.Tip="{Binding L.TooltipAttachmentList}"/>
@@ -256,6 +258,7 @@
                         <Border BorderBrush="LightGray" BorderThickness="1" Padding="8" CornerRadius="5">
                             <StackPanel Spacing="6">
                                 <TextBlock Text="{Binding L.AfterDecompression}" FontWeight="Bold" FontSize="14"/>
+                                <CheckBox Name="ExtractionFullData" Content="{Binding L.PreserveFullData}" IsChecked="{Binding PreserveFullData}" ToolTip.Tip="{Binding L.FullDataLimit}"/>
                                 <StackPanel Orientation="Horizontal" Spacing="12">
                                     <CheckBox Content="{Binding L.DeleteSource}" IsChecked="{Binding DeleteSourceAfter}" ToolTip.Tip="{Binding L.TooltipDeleteSourceDecompression}"/>
                                     <CheckBox Content="{Binding L.MoveSource}" IsChecked="{Binding MoveSourceAfter}" ToolTip.Tip="{Binding L.TooltipMoveSourceDecompression}"/>

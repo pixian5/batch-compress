@@ -116,7 +116,10 @@ public sealed class SevenZipArchiveEngine : IArchiveEngine
             var result = await ExecuteAsync(
                 arguments, cancellationToken, options.OutputLineHandler,
                 ArchiveSubProgressParser.TryParseFatalError).ConfigureAwait(false);
-            return CompressionWarningPolicy.ApplyForExtraction(result, "7-Zip", options.StrictExtract);
+            result = CompressionWarningPolicy.ApplyForExtraction(result, "7-Zip", options.StrictExtract);
+            if (result.Success && !result.HasWarnings && options.PreserveFullData && OperatingSystem.IsWindows())
+                WindowsArchiveSecurityMetadata.Restore(outputDir, cancellationToken);
+            return result;
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {

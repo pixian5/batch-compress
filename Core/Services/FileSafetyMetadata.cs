@@ -2,6 +2,7 @@ using System;
 using System.ComponentModel;
 using System.IO;
 using System.Runtime.InteropServices;
+using System.Collections.Generic;
 using BatchCompress.Avalonia.Localization;
 using Microsoft.Win32.SafeHandles;
 
@@ -13,29 +14,36 @@ internal readonly record struct FileSafetyMetadata(DateTime LastWriteUtc, FileAt
     private const FileAttributes Tracked = FileAttributes.ReadOnly | FileAttributes.Hidden |
         FileAttributes.System | FileAttributes.Archive | FileAttributes.Directory;
     internal static FileSafetyMetadata Read(string path) => new(File.GetLastWriteTimeUtc(path), File.GetAttributes(path) & Tracked);
-    internal void Verify(string path)
+    internal void Verify(string path, bool allowStreams = false)
     {
         if (Read(path) != this) throw new IOException(LocalizationService.Instance.Strings.SafetySourceChanged + " " + path);
-        EnsureNoAlternateStreams(path);
+        if (!allowStreams) EnsureNoAlternateStreams(path);
     }
 
     internal static void EnsureNoAlternateStreams(string path)
     {
-        if (!OperatingSystem.IsWindows()) return;
+        if (AlternateStreams(path).Count > 0)
+            throw new IOException(LocalizationService.Instance.Strings.SafetyUnsupportedStream + " " + path);
+    }
+    internal static IReadOnlyList<string> AlternateStreams(string path)
+    {
+        var names = new List<string>();
+        if (!OperatingSystem.IsWindows()) return names;
         using var find = FindFirstStream(path, 0, out var data, 0);
         if (find.IsInvalid)
         {
             var error = Marshal.GetLastWin32Error();
-            if (error == 38) return; // 没有更多流；其他错误不能推定为普通文件。
+            if (error == 38) return names; // 没有更多流；其他错误不能推定为普通文件。
             throw new IOException("无法枚举文件数据流：" + path, new Win32Exception(error));
         }
         do
         {
             if (data.Name != "::$DATA")
-                throw new IOException(LocalizationService.Instance.Strings.SafetyUnsupportedStream + " " + path);
+                names.Add(data.Name);
         } while (FindNextStream(find, out data));
         var lastError = Marshal.GetLastWin32Error();
         if (lastError != 38) throw new IOException("无法完整枚举文件数据流：" + path, new Win32Exception(lastError));
+        return names;
     }
 
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]

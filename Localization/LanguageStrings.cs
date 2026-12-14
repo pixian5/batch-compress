@@ -527,4 +527,8 @@ public class LanguageStrings : INotifyPropertyChanged
     public string SafetyUnsupportedStream { get; set; } = "来源含当前格式流程未支持的备用数据流，已保留来源。";
     public string RecoveryCompleted { get; set; } = "所选任务恢复完成。";
     public string RecoveryBlocked { get; set; } = "恢复尚未完成，记录和剩余副本已保留，请检查详情。";
+    public string PreserveFullData { get; set; } = "保留扩展数据与访问权限";
+    public string FullDataLimit { get; set; } = "Windows仅WIM（数据流、所有者/组、访问权限），Linux仅TAR（权限、所有者、扩展属性）；不含Windows审计权限、链接关系及创建/访问时间。不支持密码、更新、分卷或附件。解压成员须为全新路径；校验失败保留来源。";
+    public string FullDataVerificationFailed { get; set; } = "归档未通过扩展数据与访问权限往返校验，来源和旧包已保留。";
+    public string FullDataNewTargets { get; set; } = "完整数据恢复要求目标成员路径不存在，请选择新的输出目录。";
 }

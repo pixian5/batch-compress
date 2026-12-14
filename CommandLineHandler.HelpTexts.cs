@@ -213,6 +213,7 @@ public static partial class CommandLineHandler
           --recovery <0..100>            RAR 恢复记录百分比
           --quick-open                   添加 RAR 快速打开信息
           --test                         创建后校验归档
+          --preserve-full-data           保留扩展数据与访问权限：本程序扩展WIM数据流/所有者/DACL（须扩展模式恢复），Linux TAR权限/所有者/xattr；新目标，无密码/更新/分卷/附件，不含审计/链接关系/创建访问时间
           --comment <文件>               RAR/ZIP 注释文本文件
           --temp-dir <目录>              归档程序临时目录
 
@@ -298,6 +299,7 @@ public static partial class CommandLineHandler
           --recovery <0..100>            RAR 復原記錄百分比
           --quick-open                   加入 RAR 快速開啟資訊
           --test                         建立後校驗封存
+          --preserve-full-data           保留延伸資料與存取權限：本程式延伸WIM資料流/擁有者/DACL（須延伸模式還原），Linux TAR權限/擁有者/xattr；新目標，無密碼/更新/分割/附件，不含稽核/連結關係/建立存取時間
           --comment <檔案>               RAR/ZIP 註解文字檔
           --temp-dir <目錄>              封存程式暫存目錄
 
@@ -386,6 +388,7 @@ public static partial class CommandLineHandler
           --recovery <0..100>           RAR recovery record percent
           --quick-open                   Add RAR quick open information
           --test                         Verify archives after creation
+          --preserve-full-data           Preserve streams/owner/DACL in app-created extended WIM (restore in extended mode); modes/owner/xattr in Linux TAR. New targets; no password/update/volumes/attachments; excludes audit/link identity/creation-access times
           --comment <file>               RAR/ZIP comment text file
           --temp-dir <dir>               Temporary directory for archiver
 
@@ -476,6 +479,7 @@ public static partial class CommandLineHandler
           --recovery <0..100>           RAR リカバリレコード割合（%）
           --quick-open                  RAR クイックオープン情報を追加
           --test                        作成後にアーカイブを検証
+          --preserve-full-data          拡張データとアクセス権を保存：本アプリ拡張WIMのストリーム/所有者/DACL（拡張モードで復元）、Linux TARの権限/所有者/xattr。新規出力のみ。暗号/更新/分割/添付不可。監査/リンク関係/作成アクセス時刻は対象外
           --comment <ファイル>          RAR/ZIP コメントテキストファイル
           --temp-dir <ディレクトリ>     アーカイブプログラムの一時ディレクトリ
 
@@ -565,6 +569,7 @@ public static partial class CommandLineHandler
           --recovery <0..100>           RAR-Wiederherstellungsdaten in Prozent
           --quick-open                  RAR-Schnelloeffnungsinformationen hinzufuegen
           --test                        Archive nach Erstellung ueberpruefen
+          --preserve-full-data          Streams/Eigentuemer/DACL in anwendungseigenem erweitertem WIM (erweitert wiederherstellen), Modus/Eigentuemer/xattr in Linux TAR erhalten. Neue Ziele; kein Passwort/Update/Teile/Anhang; ohne Audit/Linkbeziehungen/Erstellungs-Zugriffszeit
           --comment <Datei>             Kommentartextdatei fuer RAR/ZIP
           --temp-dir <Verzeichnis>      Temporaeres Verzeichnis fuer Archivierer
 

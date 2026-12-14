@@ -12,37 +12,54 @@ namespace BatchCompress.Avalonia.Core.Services;
 internal static class ArchiveSourceVerification
 {
     internal static async Task<bool> MatchesAsync(IArchiveEngine engine, string output, ArchiveOptions options,
-        CompressionSourceSnapshot snapshot, string verificationDirectory, CancellationToken token)
+        CompressionSourceSnapshot snapshot, string verificationDirectory, CancellationToken token, Action<string>? trace = null)
     {
+        bool Fail(string detail) { trace?.Invoke("归档内容证明失败：" + detail); return false; }
         try
         {
             var files = ArchiveVolumeResolver.ResolveOutputFiles(output);
             var archive = files.FirstOrDefault();
-            if (archive is null) return false;
+            if (archive is null) return Fail("没有归档产物");
             Directory.CreateDirectory(verificationDirectory);
+            if (options.PreserveFullData && OperatingSystem.IsWindows())
+                WindowsFullMetadata.PreparePrivateExtractionDirectory(verificationDirectory);
             var result = await engine.ExtractAsync(archive, verificationDirectory, new ArchiveOptions
             {
                 ArchiveFormat = options.ArchiveFormat, Password = options.Password,
-                ExistingFileMode = ExistingFileMode.Overwrite, StrictExtract = true
+                ExistingFileMode = ExistingFileMode.Overwrite, StrictExtract = true, PreserveFullData = options.PreserveFullData
             }, token).ConfigureAwait(false);
-            if (!result.Success || result.HasWarnings) return false;
+            if (!result.Success || result.HasWarnings) return Fail("解包未通过：" + result.ErrorMessage + " " + result.StandardError);
             var root = Path.Combine(verificationDirectory, Path.GetFileName(snapshot.Path));
             foreach (var entry in snapshot.Entries)
             {
                 token.ThrowIfCancellationRequested();
                 var target = string.IsNullOrEmpty(entry.RelativePath) ? root : Path.Combine(root, entry.RelativePath);
                 if (!FileSystemPathIdentity.IsSameOrDescendant(FileSystemPathIdentity.ResolveBestEffort(target),
-                    FileSystemPathIdentity.ResolveBestEffort(verificationDirectory), verificationDirectory)) return false;
-                if (!File.Exists(target) && !Directory.Exists(target)) return false;
+                    FileSystemPathIdentity.ResolveBestEffort(verificationDirectory), verificationDirectory)) return Fail("成员越界：" + entry.RelativePath);
+                if (!File.Exists(target) && !Directory.Exists(target)) return Fail("成员缺失：" + entry.RelativePath);
                 var attributes = File.GetAttributes(target);
-                if (attributes.HasFlag(FileAttributes.ReparsePoint) || attributes.HasFlag(FileAttributes.Directory) != entry.IsDirectory) return false;
+                if (attributes.HasFlag(FileAttributes.ReparsePoint) || attributes.HasFlag(FileAttributes.Directory) != entry.IsDirectory)
+                    return Fail("成员类型变化：" + entry.RelativePath);
+                if (entry.FullData is not null)
+                {
+                    var actualFullData = await FullDataFingerprint.ReadAsync(target, token).ConfigureAwait(false);
+                    if (actualFullData != entry.FullData)
+                    {
+                        // 测试版记录原生权限差异，定位引擎或目录继承造成的数据证明失败。
+                        var frozenPath = string.IsNullOrEmpty(entry.RelativePath) ? snapshot.Path : Path.Combine(snapshot.Path, entry.RelativePath);
+                        trace?.Invoke($"扩展数据证明差异：成员={entry.RelativePath}；预期摘要={entry.FullData}；实际摘要={actualFullData}；冻结权限={FullDataPolicy.Fingerprint(frozenPath)}；提取权限={FullDataPolicy.Fingerprint(target)}");
+                        return Fail("完整元数据或备用流不同：" + entry.RelativePath);
+                    }
+                    entry.Metadata.Verify(target, true);
+                }
                 if (entry.IsDirectory) continue;
                 await using var stream = File.OpenRead(target);
-                if (Convert.ToHexString(await SHA256.HashDataAsync(stream, token).ConfigureAwait(false)) != entry.Hash) return false;
+                if (Convert.ToHexString(await SHA256.HashDataAsync(stream, token).ConfigureAwait(false)) != entry.Hash)
+                    return Fail("主数据不同：" + entry.RelativePath);
             }
             return true;
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException) { return false; }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException) { return Fail(ex.Message); }
     }
 }

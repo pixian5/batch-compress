@@ -241,8 +241,20 @@ internal static partial class Program
             ("来源时间属性与备用数据流保护", TestSourceMetadataAndAlternateStreams),
             ("恢复记录变化完整校验与结果状态", TestRecoverySelectionAndValidation),
             ("解压目录分卷及并发后处理", TestExtractionDirectoryVolumesAndConcurrency),
-            ("恢复复制取消后完整重试", TestRecoveryCopyCancellationRetry)
+            ("恢复复制取消后完整重试", TestRecoveryCopyCancellationRetry),
+            ("完整数据流权限与扩展属性往返", TestFullDataRoundTrip),
+            ("完整数据格式边界与单次复制摘要", TestFullDataFormatAndCopyDigest),
+            ("完整数据目标冲突及元数据变化保护", TestFullDataConflictAndChangedMetadata),
+            ("扩展数据提交竞态与TAR成员边界", TestFullDataCommitAndTarBoundaries),
+            ("GNU PAX多行二进制元数据与畸形归档边界", TestPaxMetadataAndMalformedHeaders)
         };
+
+        // GPT-6：定点复现时按名称筛选；无匹配必须失败，默认仍完整运行。
+        if (args is ["--filter", var filter])
+        {
+            tests = tests.Where(test => test.Name.Contains(filter, StringComparison.Ordinal)).ToArray();
+            if (tests.Length == 0) { Console.Error.WriteLine("未匹配任何测试：" + filter); return 2; }
+        }
 
         // GLM-5.3, 2026-11-03：跑完全部测试后统一输出失败汇总，CI 中一次可见所有失败项；
         // 有任一失败仍返回 1，保持非零退出状态的自动化约定。
@@ -569,6 +581,7 @@ internal static partial class Program
         public bool ThrowCancellationOnCompress { get; set; }
         // 引擎执行中取消：延迟指定毫秒后抛取消异常，配合外部 CancelAfter 模拟用户中途取消。
         public int CancelAfterMilliseconds { get; set; }
+        public Action? CompressionStarted { get; set; }
 
         public ScriptedArchiveEngine(Func<string, bool>? shouldFail = null) => _shouldFail = shouldFail;
 
@@ -579,6 +592,7 @@ internal static partial class Program
         {
             CompressionInputs.Add(Path.GetFileName(input));
             CompressionOptions.Add(options);
+            CompressionStarted?.Invoke();
             if (CancelAfterMilliseconds > 0)
             {
                 await Task.Delay(CancelAfterMilliseconds, cancellationToken);

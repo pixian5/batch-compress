@@ -102,6 +102,7 @@ internal sealed class CompressionOutputTransaction : IDisposable
 
     private void Restore(CancellationToken token = default)
     {
+        using var phase = new PhaseMeasurement("recovery.restore", _outputPath, message => _trace?.Invoke(message));
         token.ThrowIfCancellationRequested();
         if (_journal.State == "writing")
         {

@@ -207,6 +207,7 @@ public partial class MainWindowViewModel
             DeleteSourceAfter = state.DeleteSourceAfter;
             MoveSourceAfter = state.MoveSourceAfter;
             StrictExtract = state.StrictExtract;
+            PreserveFullData = state.PreserveFullData;
             MaxSizeGB = state.MaxSizeGB;
             ShutdownAfterComplete = state.ShutdownAfterComplete;
             PasswordQueryFileName = state.PasswordQueryFileName;
@@ -261,6 +262,7 @@ public partial class MainWindowViewModel
         state.DeleteSourceAfter = DeleteSourceAfter;
         state.MoveSourceAfter = MoveSourceAfter;
         state.StrictExtract = StrictExtract;
+        state.PreserveFullData = PreserveFullData;
         state.MaxSizeGB = MaxSizeGB;
         state.ShutdownAfterComplete = ShutdownAfterComplete;
         state.PasswordQueryFileName = PasswordQueryFileName;
@@ -390,6 +392,7 @@ public partial class MainWindowViewModel
         target.SkipAlreadyProcessed = preferences.SkipAlreadyProcessed;
         target.MoveSourceAfter = preferences.MoveSourceAfter;
         target.StrictExtract = preferences.StrictExtract;
+        target.PreserveFullData = preferences.PreserveFullData;
         target.MaxSizeGB = preferences.MaxSizeGB;
         target.AddEnclosures = preferences.AddEnclosures;
         target.CustomPassword = string.Empty;
@@ -418,6 +421,7 @@ public partial class MainWindowViewModel
         SkipAlreadyProcessed = source.SkipAlreadyProcessed,
         MoveSourceAfter = source.MoveSourceAfter,
         StrictExtract = source.StrictExtract,
+        PreserveFullData = source.PreserveFullData,
         MaxSizeGB = source.MaxSizeGB,
         AddEnclosures = source.AddEnclosures
     };

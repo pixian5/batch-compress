@@ -27,6 +27,7 @@ public static class SevenZipCommandBuilder
         }
 
         var format = definition.Extension;
+        FullDataPolicy.Validate(options);
         var arguments = new List<string>
         {
             options.ExistingFileMode == ExistingFileMode.Update ? "u" : "a",
@@ -39,6 +40,7 @@ public static class SevenZipCommandBuilder
         {
             arguments.Add(options.SolidArchive ? "-ms=on" : "-ms=off");
         }
+        if (options.PreserveFullData) { arguments.Add("-sni"); arguments.Add("-sns"); }
 
         if (!string.IsNullOrEmpty(options.Password) && !definition.SupportsPassword)
         {
@@ -81,6 +83,9 @@ public static class SevenZipCommandBuilder
         ArgumentNullException.ThrowIfNull(options);
 
         var arguments = new List<string> { "x", "-bsp1", "-sccUTF-8" };
+        FullDataPolicy.Validate(options);
+        // 权限由扩展WIM内部原始描述恢复，避免7-Zip静默丢弃继承来源标志。
+        if (options.PreserveFullData) arguments.Add("-sns");
         arguments.Add(options.ExistingFileMode switch
         {
             ExistingFileMode.Skip => "-aos",

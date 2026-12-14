@@ -415,6 +415,10 @@
     "SafetyOutputChanged": "Nicht alle entpackten Inhalte sind in der endgültigen Ausgabe nachweisbar. Das Archiv bleibt erhalten.",
     "SafetyUnsupportedStream": "Die Quelle enthält alternative Datenströme, die dieser Archivablauf nicht erhalten kann. Die Quelle bleibt erhalten.",
     "RecoveryCompleted": "Die gewählte Aufgabe wurde wiederhergestellt.",
-    "RecoveryBlocked": "Die Wiederherstellung ist unvollständig. Datensätze und übrige Kopien bleiben erhalten; bitte Details prüfen."
+    "RecoveryBlocked": "Die Wiederherstellung ist unvollständig. Datensätze und übrige Kopien bleiben erhalten; bitte Details prüfen.",
+    "PreserveFullData": "Erweiterte Daten und Zugriffsrechte erhalten",
+    "FullDataLimit": "Windows: WIM muss im erweiterten Modus dieser Anwendung erstellt und wiederhergestellt werden; Datenströme, Eigentümer/Gruppe, Zugriffsrechte und ursprüngliche Vererbung bleiben erhalten. Linux TAR: Rechte, Eigentümer und erweiterte Attribute. Ohne Windows-Überwachungsrechte, Link-Beziehungen und Erstellungs-/Zugriffszeiten. Keine Passwörter, Updates, Teile oder Anhänge. Nur neue Zielpfade; bei Prüffehlern bleibt die Quelle erhalten.",
+    "FullDataVerificationFailed": "Die Prüfung aller Daten und Rechte nach erneutem Entpacken ist fehlgeschlagen. Quelle und altes Archiv bleiben erhalten.",
+    "FullDataNewTargets": "Die vollständige Wiederherstellung braucht neue Zielpfade. Bitte einen neuen Ausgabeordner wählen."
   }
 }

@@ -165,6 +165,7 @@ internal sealed class CompressionItemAdapter : IBatchItemAdapter<string>
             SolidArchive = options.SolidArchive,
             QuickOpen = options.QuickOpen,
             TestArchive = options.TestArchive,
+            PreserveFullData = options.PreserveFullData,
             CommentFile = options.CommentFile,
             TempDirectory = string.IsNullOrWhiteSpace(options.TempDirectory)
                 ? outputDirectory
@@ -286,41 +287,52 @@ internal sealed class CompressionItemAdapter : IBatchItemAdapter<string>
         // 更新会替换唯一旧归档，真实引擎必须完成完整性校验后才能发布。
         if (updating) item.Options.TestArchive = true;
         var input = item.SourcePath;
-        if (item.RequiresSourceProtection)
+        var engine = FullDataPolicy.Engine(_archiveEngine, item.Options);
+        CompressionSourceSnapshot? frozen = null;
+        if (item.RequiresSourceProtection || item.Options.PreserveFullData)
         {
             CompressionSourceSnapshot snapshot;
             try
             {
+                using var freezePhase = new PhaseMeasurement("compress.freeze", item.SourcePath, message => Log(LogLevel.Debug, message));
                 snapshot = await CompressionSourceSnapshot.CopyAsync(item.SourcePath,
-                    Path.Combine(Path.GetDirectoryName(workspace.OutputPath)!, "inputs"), cancellationToken).ConfigureAwait(false);
+                    Path.Combine(Path.GetDirectoryName(workspace.OutputPath)!, "inputs"), cancellationToken, item.Options.PreserveFullData).ConfigureAwait(false);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
                 Log(LogLevel.Warning, $"来源冻结失败，未归档且保留来源：{item.SourcePath}；{ex.Message}");
                 return new ArchiveResult { Success = false, ExitCode = -5, ErrorMessage = ex.Message };
             }
-            item.PostProcessGuard = new CompressionPostProcessGuard(item.SourcePath, item.OutputPath,
-                snapshot, message => Log(LogLevel.Warning, message));
+            frozen = snapshot;
+            if (item.RequiresSourceProtection)
+                item.PostProcessGuard = new CompressionPostProcessGuard(item.SourcePath, item.OutputPath,
+                    snapshot, message => Log(LogLevel.Warning, message));
             input = snapshot.Path;
         }
-        var result = await _archiveEngine.CompressAsync(input, workspace.OutputPath,
-            item.Options, cancellationToken).ConfigureAwait(false);
+        ArchiveResult result;
+        using (new PhaseMeasurement("compress.engine", item.SourcePath, message => Log(LogLevel.Debug, message)))
+            result = await engine.CompressAsync(input, workspace.OutputPath, item.Options, cancellationToken).ConfigureAwait(false);
         cancellationToken.ThrowIfCancellationRequested();
         if (result.Success)
         {
             // 更新可能跳过部分输入，只有逐成员解包内容一致才授予来源删除/移动资格。
             string? updatePreservation = null;
-            if (updating && item.PostProcessGuard is not null)
+            if (item.Options.PreserveFullData || updating && item.PostProcessGuard is not null)
             {
-                var complete = await ArchiveSourceVerification.MatchesAsync(_archiveEngine, workspace.OutputPath,
-                    item.Options, item.PostProcessGuard.Snapshot,
-                    Path.Combine(Path.GetDirectoryName(workspace.OutputPath)!, "verify"), cancellationToken).ConfigureAwait(false);
+                using var proofPhase = new PhaseMeasurement("compress.proof", item.SourcePath, message => Log(LogLevel.Debug, message));
+                var complete = await ArchiveSourceVerification.MatchesAsync(engine, workspace.OutputPath,
+                    item.Options, frozen!,
+                    Path.Combine(Path.GetDirectoryName(workspace.OutputPath)!, "verify"), cancellationToken,
+                    message => Log(LogLevel.Warning, message)).ConfigureAwait(false);
+                if (!complete && item.Options.PreserveFullData)
+                    return result with { Success = false, ExitCode = -5, ErrorMessage = L.FullDataVerificationFailed };
                 if (!complete) updatePreservation = L.PostProcessSkippedUpdate;
             }
             if (item.PostProcessGuard is not null)
                 await item.PostProcessGuard.CaptureOutputsAsync(workspace.OutputPath, cancellationToken).ConfigureAwait(false);
             _protectedSources?.EnsureOutputSafe(item.OutputPath);
-            await workspace.PublishAsync(item.OutputPath, transaction, _protectedSources, cancellationToken).ConfigureAwait(false);
+            using (new PhaseMeasurement("compress.publish", item.SourcePath, message => Log(LogLevel.Debug, message)))
+                await workspace.PublishAsync(item.OutputPath, transaction, _protectedSources, cancellationToken).ConfigureAwait(false);
             Log(LogLevel.Debug, $"压缩私有结果发布完成：{item.OutputPath}");
             // 工具返回0不等于收入证明；已要求后处理且逐成员验证通过时，才解除更新来源保留限制。
             if (updating) result = result with { SourcePreservationReason = item.PostProcessGuard is null

@@ -77,6 +77,7 @@ public partial class MainWindowViewModel : ViewModelBase
         public bool DeleteSourceAfter { get; set; }
         public bool MoveSourceAfter { get; set; }
         public bool StrictExtract { get; set; }
+        public bool PreserveFullData { get; set; }
         public double MaxSizeGB { get; set; } = 666;
         public bool ShutdownAfterComplete { get; set; }
         public string PasswordQueryFileName { get; set; } = string.Empty;
@@ -316,6 +317,8 @@ public partial class MainWindowViewModel : ViewModelBase
 
     [ObservableProperty]
     private bool _strictExtract = false;
+    [ObservableProperty]
+    private bool _preserveFullData;
 
     [ObservableProperty]
     private bool _addEnclosures = true;

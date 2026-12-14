@@ -126,6 +126,7 @@ internal static partial class Program
                     SkipAlreadyProcessed = true,
                     MoveSourceAfter = true,
                     StrictExtract = true,
+                    PreserveFullData = true,
                     MaxSizeGB = 50,
                     AddEnclosures = true
                 }
@@ -162,6 +163,8 @@ internal static partial class Program
             AssertEqual(128.5d, loaded.CompressionTab.MaxSizeGB);
             AssertEqual(false, loaded.CompressionTab.AddEnclosures);
             AssertEqual(true, loaded.DecompressionTab.StrictExtract);
+            AssertEqual(true, loaded.DecompressionTab.PreserveFullData);
+            AssertEqual(false, loaded.CompressionTab.PreserveFullData);
             AssertEqual(true, loaded.DecompressionTab.MoveSourceAfter);
             AssertEqual(string.Empty, loaded.DecompressionTab.CommentFilePath);
 

@@ -415,6 +415,10 @@
     "SafetyOutputChanged": "Not all extracted content can be verified in the final output. The archive has been kept.",
     "SafetyUnsupportedStream": "The source contains alternate data streams that this archive workflow cannot preserve. The source has been kept.",
     "RecoveryCompleted": "The selected task has been recovered.",
-    "RecoveryBlocked": "Recovery is incomplete. Records and remaining copies have been kept; check the details."
+    "RecoveryBlocked": "Recovery is incomplete. Records and remaining copies have been kept; check the details.",
+    "PreserveFullData": "Preserve extended data and access rights",
+    "FullDataLimit": "Windows requires WIM created and restored in this application's extended mode, retaining streams, owner/group, access rights and original inheritance descriptors. Linux TAR retains permissions, owner and extended attributes. Excludes Windows audit rights, link relationships and creation/access times. No passwords, updates, volumes or attachments. Extraction paths must be new; failed verification keeps the source.",
+    "FullDataVerificationFailed": "Extended data and access rights failed round-trip verification. The source and old archive have been kept.",
+    "FullDataNewTargets": "Full data restoration requires new member paths. Choose a new output directory."
   }
 }

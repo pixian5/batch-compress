@@ -220,6 +220,22 @@ public static partial class CommandLineHandler
         {
             errors.Add(L.CliErrorExistingChoices);
         }
+        if (options.PreserveFullData)
+        {
+            try
+            {
+                Core.Services.FullDataPolicy.Validate(new Core.Interfaces.ArchiveOptions
+                {
+                    ArchiveFormat = ArchiveFormatCatalog.Normalize(options.Extension), PreserveFullData = true,
+                    ExistingFileMode = options.ExistingFileMode == "update" ? Core.Interfaces.ExistingFileMode.Update : Core.Interfaces.ExistingFileMode.Overwrite,
+                    VolumeSize = options.VolumeSize,
+                    Password = options.UseRandomPassword || explicitPasswordSourceCount > 0 ? "unsupported" : null,
+                    AdditionalInputs = options.AddEnclosures && (options.EnclosurePaths.Length > 0 || !string.IsNullOrWhiteSpace(options.EnclosureList))
+                        ? ["attachments"] : []
+                });
+            }
+            catch (NotSupportedException ex) { errors.Add(ex.Message); }
+        }
         if (options.PasswordName is not ("archive" or "base"))
         {
             errors.Add(L.CliErrorPasswordNameChoices);

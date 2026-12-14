@@ -40,6 +40,7 @@ public sealed class CommandLineOptions
     public bool LockArchive { get; set; }
     public string ExistingFileMode { get; set; } = "overwrite";
     public bool StrictExtract { get; set; }
+    public bool PreserveFullData { get; set; }
     public bool SkipProcessed { get; set; } = true;
     public bool DeleteSource { get; set; }
     public bool MoveSource { get; set; }
@@ -260,6 +261,7 @@ public static partial class CommandLineHandler
         Add(definitions, "--recovery", ValueKind.Single, "--recovery");
         Add(definitions, "--existing", ValueKind.Single, "--existing");
         Add(definitions, "--strict-extract", ValueKind.Flag, "--strict-extract");
+        Add(definitions, "--preserve-full-data", ValueKind.Flag, "--preserve-full-data");
         Add(definitions, "--lock", ValueKind.Flag, "--lock");
         Add(definitions, "--skip-processed", ValueKind.Flag, "--skip-processed");
         Add(definitions, "--no-skip-processed", ValueKind.Flag, "--no-skip-processed");
@@ -474,6 +476,9 @@ public static partial class CommandLineHandler
                 break;
             case "--strict-extract":
                 state.Options.StrictExtract = value;
+                break;
+            case "--preserve-full-data":
+                state.Options.PreserveFullData = value;
                 break;
             case "--skip-processed":
                 state.Options.SkipProcessed = value;

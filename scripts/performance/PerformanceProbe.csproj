@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType><TargetFramework>net11.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable>
+    <SourceRoot Condition="'$(SourceRoot)' == ''">$(MSBuildThisFileDirectory)../..</SourceRoot>
+    <NuGetAudit>false</NuGetAudit>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="Program.cs" />
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <Compile Include="$(SourceRoot)/Core/**/*.cs" Exclude="$(SourceRoot)/Core/Services/SystemIntegrationService.cs" />
+    <Compile Include="$(SourceRoot)/Localization/*.cs" />
+    <EmbeddedResource Include="$(SourceRoot)/Localization/Resources/*.json" LogicalName="Perf.Resources.%(Filename)%(Extension)" />
+  </ItemGroup>
+</Project>

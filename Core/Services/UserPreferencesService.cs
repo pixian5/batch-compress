@@ -31,6 +31,7 @@ public sealed record OperationTabPreferences
     public bool SkipAlreadyProcessed { get; init; } = true;
     public bool MoveSourceAfter { get; init; }
     public bool StrictExtract { get; init; }
+    public bool PreserveFullData { get; init; }
     public double MaxSizeGB { get; init; } = 666;
     public bool AddEnclosures { get; init; } = true;
 
@@ -232,6 +233,7 @@ public sealed class UserPreferencesService
             SkipAlreadyProcessed = source.SkipAlreadyProcessed,
             MoveSourceAfter = source.MoveSourceAfter,
             StrictExtract = source.StrictExtract,
+            PreserveFullData = source.PreserveFullData,
             MaxSizeGB = double.IsFinite(source.MaxSizeGB) && source.MaxSizeGB > 0 ? source.MaxSizeGB : 666,
             AddEnclosures = source.AddEnclosures
         };
@@ -265,6 +267,7 @@ public sealed class UserPreferencesService
             SkipAlreadyProcessed = dto.SkipAlreadyProcessed,
             MoveSourceAfter = dto.MoveSourceAfter,
             StrictExtract = dto.StrictExtract,
+            PreserveFullData = dto.PreserveFullData,
             MaxSizeGB = dto.MaxSizeGB,
             AddEnclosures = dto.AddEnclosures
         };
@@ -291,6 +294,7 @@ public sealed class UserPreferencesService
         SkipAlreadyProcessed = tab.SkipAlreadyProcessed,
         MoveSourceAfter = tab.MoveSourceAfter,
         StrictExtract = tab.StrictExtract,
+        PreserveFullData = tab.PreserveFullData,
         MaxSizeGB = tab.MaxSizeGB,
         AddEnclosures = tab.AddEnclosures
     };
@@ -326,6 +330,7 @@ public sealed class UserPreferencesService
         public bool SkipAlreadyProcessed { get; set; } = true;
         public bool MoveSourceAfter { get; set; }
         public bool StrictExtract { get; set; }
+        public bool PreserveFullData { get; set; }
         public double MaxSizeGB { get; set; } = 666;
         public bool AddEnclosures { get; set; } = true;
     }

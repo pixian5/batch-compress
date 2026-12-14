@@ -15,7 +15,8 @@ internal sealed class ExtractionPostProcessGuard(string output, ExtractionConten
     public IReadOnlyList<string> Apply(PostProcessRequest request, CancellationToken token)
     {
         var outputs = new List<ProtectedFile>();
-        var sources = new List<(Quarantine Item, ProtectedFile Handle)>();
+        using var phase = new PhaseMeasurement("extract.postprocess", output, warn);
+        var sources = new List<(Quarantine Item, ProtectedFile Handle, CompressionSourceEntry Entry)>();
         var isolated = new List<Quarantine>();
         try
         {
@@ -29,8 +30,8 @@ internal sealed class ExtractionPostProcessGuard(string output, ExtractionConten
                 token.ThrowIfCancellationRequested();
                 var item = new Quarantine(input.Source, warn); isolated.Add(item);
                 var handle = ProtectedFile.Open(item.Path, false, request.Mode == PostProcessMode.Delete);
-                sources.Add((item, handle));
                 var entry = input.Snapshot.Entries.Single();
+                sources.Add((item, handle, entry));
                 entry.Metadata.Verify(item.Path);
                 if (ExtractionContentProof.Hash(handle.Stream!, token) != entry.Hash)
                     throw new IOException(LocalizationService.Instance.Strings.SafetySourceChanged + " " + input.Source);
@@ -41,7 +42,7 @@ internal sealed class ExtractionPostProcessGuard(string output, ExtractionConten
                 token.ThrowIfCancellationRequested();
                 foreach (var handle in outputs) handle.Validate();
                 source.Handle.Validate();
-                inputs.Single(input => input.Source == source.Item.Source).Snapshot.Entries.Single().Metadata.Verify(source.Item.Path);
+                source.Entry.Metadata.Verify(source.Item.Path);
                 if (request.Mode == PostProcessMode.Delete) source.Handle.Delete();
                 source.Handle.Dispose();
                 if (request.Mode == PostProcessMode.Move)

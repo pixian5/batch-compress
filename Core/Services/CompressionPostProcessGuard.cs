@@ -27,6 +27,7 @@ internal sealed class CompressionPostProcessGuard(string source, string output,
 
     public IReadOnlyList<string> Apply(PostProcessRequest request, CancellationToken token)
     {
+        using var phase = new PhaseMeasurement("compress.postprocess", source, warn);
         var locks = new List<ProtectedFile>();
         string? quarantine = null;
         var moved = false;
@@ -68,7 +69,8 @@ internal sealed class CompressionPostProcessGuard(string source, string output,
                     return Fail("来源路径或类型已变化。");
                 var guard = ProtectedFile.Open(path, entry.IsDirectory, request.Mode == PostProcessMode.Delete);
                 locks.Add(guard); sourceLocks.Add((entry.RelativePath, entry.IsDirectory, guard));
-                entry.Metadata.Verify(path);
+                entry.Metadata.Verify(path, entry.FullData is not null);
+                if (entry.FullData is not null) FullDataFingerprint.Verify(path, entry.FullData, token);
                 if (!entry.IsDirectory && Hash(guard.Stream!, token) != entry.Hash) return Fail("来源内容已变化，未归档的新内容已保留。");
             }
             token.ThrowIfCancellationRequested();

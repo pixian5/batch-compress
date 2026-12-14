@@ -65,6 +65,7 @@ internal static partial class Program
             await Tick();
             Check(window.IsVisible && window.Title.Contains(ApplicationInfoService.ReadApplicationVersion()), "主窗口版本和可见状态");
             Check(window.GetVisualDescendants().OfType<Button>().Any(button => button.Command == vm.CompressCommand), "压缩按钮绑定");
+            await TestFullDataPreferencesAsync(root, engine, vm, window);
             var about = vm.ShowAboutCommand.ExecuteAsync(null);
             await Until(() => window.OwnedWindows.Any());
             var aboutWindow = window.OwnedWindows.Single();
@@ -195,6 +196,47 @@ internal static partial class Program
         return new MainWindowViewModel(new EnclosureConfigService(Path.Combine(root, "enclosures.txt")),
             new UserPreferencesService(Path.Combine(root, "preferences.json")), engine, new NoopSystem(),
             preparation ?? (_ => Task.FromResult(new SevenZipProvisionResult(true, true, null, "ready"))), Path.Combine(root, "logs"));
+    }
+
+    private static async Task TestFullDataPreferencesAsync(string root, IArchiveEngine engine, MainWindowViewModel vm, MainWindow window)
+    {
+        // GPT-6：从真实控件写入，核对双向绑定、页签隔离及销毁后重新加载，避免只测DTO往返。
+        vm.ActiveTab = 0;
+        await Tick();
+        var compression = window.FindControl<CheckBox>("CompressionFullData")!;
+        var extraction = window.FindControl<CheckBox>("ExtractionFullData")!;
+        Check(compression is not null && extraction is not null, "压缩与解压应提供扩展数据选项");
+        compression!.IsChecked = true;
+        await Tick();
+        Check(vm.PreserveFullData, "压缩控件应双向绑定");
+        vm.ActiveTab = 1;
+        await Tick();
+        Check(!vm.PreserveFullData && extraction!.IsChecked == false, "解压默认状态不能被压缩页覆盖");
+        extraction!.IsChecked = true;
+        await Tick();
+        vm.ActiveTab = 0;
+        await Tick();
+        Check(vm.PreserveFullData && compression.IsChecked == true, "返回压缩页应恢复选项");
+        compression.IsChecked = false;
+        vm.ActiveTab = 1;
+        await Tick();
+        Check(vm.PreserveFullData, "修改压缩页不能更改解压页状态");
+        // 使用独立状态目录验证真实ViewModel关闭与重启，不覆盖正在验收的主窗口。
+        var savedRoot = Path.Combine(root, "full-data-preferences");
+        using (var saved = CreateViewModel(savedRoot, engine))
+        {
+            saved.ActiveTab = 0; saved.PreserveFullData = true;
+            saved.ActiveTab = 1; saved.PreserveFullData = false;
+        }
+        using (var restored = CreateViewModel(savedRoot, engine))
+        {
+            Check(restored.ActiveTab == 1 && !restored.PreserveFullData, "重启应恢复解压页偏好");
+            restored.ActiveTab = 0;
+            Check(restored.PreserveFullData, "重启应恢复压缩页扩展数据偏好");
+        }
+        extraction.IsChecked = false; vm.ActiveTab = 0;
+        await Tick();
+        Console.WriteLine("PASS 扩展数据控件绑定、页签隔离与重启偏好");
     }
 
     private static void Check(bool condition, string message) { if (!condition) throw new Exception(message); }

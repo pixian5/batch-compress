@@ -40,6 +40,7 @@ public static class GuiPreflightService
         // GPT-6：与真实执行共用字面来源收集，保留需要显式报告的大小写别名。
 
         var issueLines = new List<string>();
+        try { FullDataPolicy.Validate(options); } catch (NotSupportedException ex) { issueLines.Add(ex.Message); }
         var normalizedFormat = ArchiveFormatCatalog.Normalize(options.Extension);
         if (!ArchiveFormatCatalog.TryGet(normalizedFormat, out var formatDef) || !formatDef.CanCreate)
         {
@@ -124,6 +125,7 @@ public static class GuiPreflightService
         ArgumentNullException.ThrowIfNull(options);
 
         var issueLines = new List<string>();
+        try { FullDataPolicy.Validate(options, false); } catch (NotSupportedException ex) { issueLines.Add(ex.Message); }
         if (string.IsNullOrWhiteSpace(options.OutputPath))
         {
             issueLines.Add(L.CliRunnerOutputRequired);

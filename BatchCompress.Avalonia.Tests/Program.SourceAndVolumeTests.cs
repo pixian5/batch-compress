@@ -285,9 +285,9 @@ internal static partial class Program
             AssertEqual(0, system.ShutdownCalls);
 
             // 场景 2：引擎执行中取消——附件暂存目录必须被 finally 清理、不关机。
-            var delayingEngine = new ScriptedArchiveEngine { CancelAfterMilliseconds = 400 };
             using var cts = new CancellationTokenSource();
-            cts.CancelAfter(50);
+            // 在真实进入引擎时取消，不依赖机器在50ms内完成预检与磁盘准备。
+            var delayingEngine = new ScriptedArchiveEngine { CancelAfterMilliseconds = 400, CompressionStarted = cts.Cancel };
             await AssertThrowsAsync<OperationCanceledException>(
                 new BatchOperationService(delayingEngine, system).BatchCompressAsync(
                     [source],
@@ -301,7 +301,7 @@ internal static partial class Program
                     new SnapshotProgress([]), cts.Token));
             AssertEqual(1, delayingEngine.CompressionInputs.Count);
             AssertEqual(0, system.ShutdownCalls);
-            Assert(Directory.GetDirectories(Path.GetTempPath(), "batch-compress-attachments-*").Length == 0,
+            Assert(delayingEngine.CompressionOptions.Single().AdditionalInputs!.All(path => !Directory.Exists(path)),
                 "取消后附件暂存目录必须被 finally 可靠清理，不得残留");
         }
         finally

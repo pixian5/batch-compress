@@ -177,7 +177,8 @@ internal sealed class DecompressionItemAdapter : IBatchItemAdapter<FileEntry>
                 : options.Extension,
             Password = password,
             ExistingFileMode = options.ExistingFileMode,
-            StrictExtract = options.StrictExtract
+            StrictExtract = options.StrictExtract,
+            PreserveFullData = options.PreserveFullData
         };
 
         return Task.FromResult<PreparedBatchItem?>(new PreparedDecompressionItem
@@ -203,16 +204,18 @@ internal sealed class DecompressionItemAdapter : IBatchItemAdapter<FileEntry>
         try
         {
             var outputDirectory = OutputPathResolver.Resolve(_options.OutputPath, prepared.ArchivePath);
+            var engine = FullDataPolicy.Engine(_archiveEngine, prepared.Options);
             using var transaction = new ExtractionOutputTransaction(
                 outputDirectory, message => Log(LogLevel.Warning, message), message => Log(LogLevel.Debug, message),
-                protectedInputs: _protectedInputs);
+                protectedInputs: _protectedInputs, preserveFullData: prepared.Options.PreserveFullData);
             // GPT-6：需要移除归档时只读取冻结整组副本，来源变化不能影响已完成的提取证明。
-            using var inputWorkspace = _options.DeleteSourceAfter || _options.MoveSourceAfter
+            using var inputWorkspace = _options.DeleteSourceAfter || _options.MoveSourceAfter || prepared.Options.PreserveFullData
                 ? new CompressionUpdateWorkspace(prepared.ArchivePath, message => Log(LogLevel.Warning, message)) : null;
             var inputs = new List<(string Source, CompressionSourceSnapshot Snapshot)>();
             var entryPath = prepared.ArchivePath;
             if (inputWorkspace is not null)
             {
+                using var freezePhase = new PhaseMeasurement("extract.freeze", prepared.ArchivePath, message => Log(LogLevel.Debug, message));
                 foreach (var source in prepared.Resolved.FilesForPostProcessing)
                 {
                     var snapshot = await CompressionSourceSnapshot.CopyAsync(source,
@@ -222,20 +225,23 @@ internal sealed class DecompressionItemAdapter : IBatchItemAdapter<FileEntry>
                 }
             }
             // GPT-6, 2026-12-12：引擎失败/取消只影响私有暂存目录，绝不扫描并清理共享输出。
-            result = await _archiveEngine.ExtractAsync(
-                entryPath, transaction.StagingDirectory, prepared.Options, cancellationToken);
+            using (new PhaseMeasurement("extract.engine", prepared.ArchivePath, message => Log(LogLevel.Debug, message)))
+                result = await engine.ExtractAsync(entryPath, transaction.StagingDirectory, prepared.Options, cancellationToken);
             if (result.Success)
             {
                 ExtractionContentProof? proof = null;
                 string? preservation = null;
+                if (prepared.Options.PreserveFullData)
+                    FullDataPolicy.EnsureNewTargets(transaction.StagingDirectory, outputDirectory);
                 if (inputWorkspace is not null)
                 {
-                    try { proof = await ExtractionContentProof.CaptureAsync(transaction.StagingDirectory, cancellationToken).ConfigureAwait(false); }
+                    using var proofPhase = new PhaseMeasurement("extract.manifest", prepared.ArchivePath, message => Log(LogLevel.Debug, message));
+                    try { proof = await ExtractionContentProof.CaptureAsync(transaction.StagingDirectory, cancellationToken, prepared.Options.PreserveFullData).ConfigureAwait(false); }
                     catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException)
                     { preservation = ex.Message; }
                 }
-                await transaction.CommitAsync(prepared.Options.ExistingFileMode,
-                    result.RenameConflictingExtractedFiles, cancellationToken);
+                using (new PhaseMeasurement("extract.publish", prepared.ArchivePath, message => Log(LogLevel.Debug, message)))
+                    await transaction.CommitAsync(prepared.Options.ExistingFileMode, result.RenameConflictingExtractedFiles, cancellationToken);
                 if (proof is not null)
                     prepared.PostProcessGuard = new ExtractionPostProcessGuard(outputDirectory, proof,
                         relative => transaction.ResolvePublishedPath(relative), inputs, message => Log(LogLevel.Warning, message));

@@ -368,6 +368,7 @@ public class BatchOperationService
         Log(LogLevel.Information, $"Starting batch compression of {sourcePaths.Count} items");
         Log(LogLevel.Information, $"Output path: {options.OutputPath}");
         Log(LogLevel.Information, $"Extension: {options.Extension}, Compression level: {options.CompressionLevel}");
+        if (!ValidateFullDataOptions(options, progress)) return;
         // 后处理崩溃可能使原来源暂存在已登记目录。先归还缺失来源，再建立本批次保护快照。
         await Task.Run(() =>
         {
@@ -497,6 +498,7 @@ public class BatchOperationService
     {
         Log(LogLevel.Information, $"Starting batch decompression of {archives.Count} archives");
         Log(LogLevel.Information, $"Output path: {options.OutputPath}");
+        if (!ValidateFullDataOptions(options, progress, false)) return;
 
         var protectedInputs = await Task.Run(
             () => ProtectedArchiveInputs.Collect(archives, cancellationToken), cancellationToken).ConfigureAwait(false);
@@ -506,6 +508,17 @@ public class BatchOperationService
             _systemIntegration,
             _logger);
         await pipeline.RunAsync(archives, options, progress, cancellationToken);
+    }
+
+    private bool ValidateFullDataOptions(BatchOperationOptions options, IProgress<OperationProgressInfo> progress, bool compression = true)
+    {
+        try { FullDataPolicy.Validate(options, compression); return true; }
+        catch (NotSupportedException ex)
+        {
+            Log(LogLevel.Warning, ex.Message);
+            progress.Report(new() { StartTime = DateTime.Now, FailCount = 1, IsError = true, Message = ex.Message });
+            return false;
+        }
     }
 
     /// <summary>

@@ -17,6 +17,7 @@
     <Compile Remove="BatchCompress.Avalonia\**\*.cs" />
     <Compile Remove="BatchCompress.Avalonia.Tests\**\*.cs" />
     <Compile Remove="BatchCompress.Avalonia.UiTests\**\*.cs" />
+    <Compile Remove="scripts\performance\**\*.cs" />
     <Compile Remove="**\bin\**\*.cs" />
     <Compile Remove="**\obj\**\*.cs" />
     <Folder Include="Models\" />

@@ -39,6 +39,7 @@ public sealed record CliCommandBuildRequest
     public bool DeleteSourceAfter { get; init; }
     public bool MoveSourceAfter { get; init; }
     public bool StrictExtract { get; init; }
+    public bool PreserveFullData { get; init; }
     public double MaxSizeGB { get; init; } = 666;
     public bool ShutdownAfterComplete { get; init; }
     public int MaxConcurrency { get; init; } = 1;
@@ -125,6 +126,7 @@ public static class CliCommandBuilder
         {
             args.Add("--no-skip-processed");
         }
+        if (request.PreserveFullData) args.Add("--preserve-full-data");
 
         if (request.MaxConcurrency > 1)
         {

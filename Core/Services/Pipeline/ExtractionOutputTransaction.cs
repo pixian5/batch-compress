@@ -23,6 +23,7 @@ internal sealed class ExtractionOutputTransaction : IDisposable
     private readonly string _registryDirectory;
     private readonly ProtectedArchiveInputs? _protectedInputs;
     private readonly ProtectedCompressionSources? _protectedCompressionSources;
+    private readonly bool _preserveFullData;
     private readonly List<Replacement> _replacements = new();
     private readonly List<string> _createdDirectories = new();
     private bool _preserveWorkspace;
@@ -35,7 +36,7 @@ internal sealed class ExtractionOutputTransaction : IDisposable
 
     public ExtractionOutputTransaction(string outputDirectory, Action<string> warn, Action<string>? trace = null,
         string? registryDirectory = null, ProtectedArchiveInputs? protectedInputs = null,
-        ProtectedCompressionSources? protectedCompressionSources = null)
+        ProtectedCompressionSources? protectedCompressionSources = null, bool preserveFullData = false)
     {
         _outputDirectory = Path.TrimEndingDirectorySeparator(FileSystemPathIdentity.ResolveBestEffort(outputDirectory));
         _warn = warn;
@@ -43,6 +44,7 @@ internal sealed class ExtractionOutputTransaction : IDisposable
         _registryDirectory = registryDirectory ?? ExtractionRecoveryJournal.DefaultRegistryDirectory();
         _protectedInputs = protectedInputs;
         _protectedCompressionSources = protectedCompressionSources;
+        _preserveFullData = preserveFullData;
         // 暂存目录放在目标卷的最近既有父目录，既不提前创建最终输出，也避免跨卷移动。
         var parent = _outputDirectory;
         while (!Directory.Exists(parent))
@@ -56,6 +58,8 @@ internal sealed class ExtractionOutputTransaction : IDisposable
             Directory.CreateDirectory(_workspaceDirectory, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
         StagingDirectory = Path.Combine(_workspaceDirectory, "files");
         Directory.CreateDirectory(StagingDirectory);
+        if (preserveFullData && OperatingSystem.IsWindows())
+            WindowsFullMetadata.PreparePrivateExtractionDirectory(StagingDirectory);
         _trace?.Invoke($"已创建解压暂存目录：{StagingDirectory}；最终输出：{_outputDirectory}");
     }
 
@@ -108,11 +112,25 @@ internal sealed class ExtractionOutputTransaction : IDisposable
         var finished = false;
         try
         {
+            // GPT-6：在跨进程提交锁内复查全新目标，防止两个完整数据任务合并覆盖。
+            ExtractionContentProof? fullProof = null;
+            if (_preserveFullData)
+            {
+                FullDataPolicy.EnsureNewTargets(StagingDirectory, _outputDirectory);
+                fullProof = ExtractionContentProof.CaptureAsync(StagingDirectory, cancellationToken, true).GetAwaiter().GetResult();
+            }
             registration = ExtractionRecoveryJournal.Register(_registryDirectory, _workspaceDirectory, _outputDirectory);
             _trace?.Invoke($"开始提交解压输出：{_outputDirectory}；已有文件策略：{mode}；冲突重命名：{renameConflicts}");
             cancellationToken.ThrowIfCancellationRequested();
             EnsureDirectory(_outputDirectory);
             MergeDirectory(StagingDirectory, _outputDirectory, mode, renameConflicts, cancellationToken);
+            // 发布后的数据、流及权限须与暂存证明一致；不一致仍可回滚本事务。
+            if (fullProof is not null)
+            {
+                var handles = new List<ProtectedFile>();
+                try { fullProof.Protect(_outputDirectory, ResolvePublishedPath, handles, cancellationToken); }
+                finally { foreach (var handle in handles) handle.Dispose(); }
+            }
             cancellationToken.ThrowIfCancellationRequested();
             journal.MarkCommitted();
             finished = true;

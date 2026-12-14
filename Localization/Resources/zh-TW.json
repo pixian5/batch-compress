@@ -415,6 +415,10 @@
     "SafetyOutputChanged": "無法證明全部擷取內容仍在最終輸出中，已保留封存。",
     "SafetyUnsupportedStream": "來源含目前格式流程未支援的替代資料流，已保留來源。",
     "RecoveryCompleted": "所選工作復原完成。",
-    "RecoveryBlocked": "復原尚未完成，記錄和剩餘副本已保留，請檢查詳情。"
+    "RecoveryBlocked": "復原尚未完成，記錄和剩餘副本已保留，請檢查詳情。",
+    "PreserveFullData": "保留延伸資料與存取權限",
+    "FullDataLimit": "Windows僅支援本程式延伸模式WIM（資料流、擁有者/群組、存取權限及原始繼承描述），須用本程式延伸模式還原；Linux僅TAR（權限、擁有者、延伸屬性）。不含Windows稽核權限、連結關係及建立/存取時間。不支援密碼、更新、分卷或附件。解壓成員須為全新路徑；驗證失敗保留來源。",
+    "FullDataVerificationFailed": "封存未通過延伸資料與存取權限往返驗證，來源和舊封存已保留。",
+    "FullDataNewTargets": "完整資料還原要求目標成員路徑不存在，請選擇新的輸出目錄。"
   }
 }
