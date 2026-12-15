@@ -14,6 +14,7 @@ internal sealed class CompressionUpdateWorkspace : IDisposable
     private readonly Action<string> _warn;
     private readonly string? _temporaryDirectory;
     private bool _preserve;
+    private bool _disposed;
     private readonly CompressionWorkspaceRegistration _registration;
     public string OutputPath { get; }
     public string TemporaryDirectory => _temporaryDirectory ?? _directory;
@@ -91,18 +92,32 @@ internal sealed class CompressionUpdateWorkspace : IDisposable
 
     public void Dispose()
     {
+        if (_disposed) return;
+        _disposed = true;
         try
         {
             if (_temporaryDirectory is not null) Cleanup(_temporaryDirectory);
+            if (CompressionWorkspaceRegistration.HasRecoveryDependents(_directory))
+            {
+                _preserve = true;
+                _registration.Preserve();
+                _warn($"来源恢复记录仍依赖冻结副本，暂存目录保留待恢复：{_directory}");
+                return;
+            }
             if (_preserve) { _registration.Preserve(); return; }
             Cleanup(_directory);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            _registration.Preserve();
+            _warn($"无法核实来源恢复依赖，已保留工作区：{_directory}。{ex.Message}");
         }
         finally { _registration.Dispose(); }
     }
 
     private void Cleanup(string directory)
     {
-        try { if (Directory.Exists(directory)) Directory.Delete(directory, recursive: true); }
+        try { CompressionSourceSnapshot.DeleteTree(directory); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             _warn($"清理归档任务私有目录失败，保留目录供排查：{directory}。{ex.Message}");

@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Linq;
 using System.Text.Json;
 using System.Threading;
 using BatchCompress.Avalonia.Core.Services.Pipeline;
@@ -13,21 +14,69 @@ internal sealed class CompressionWorkspaceRegistration : IDisposable
     private readonly FileStream _lease;
     private readonly Registration _record;
     private bool _preserve;
+    private bool _disposed;
     internal static string Registry => Path.Combine(ApplicationDataDirectory.ResolveLocalDataRoot(), "BatchCompress", "CompressionWorkspaces");
 
-    internal CompressionWorkspaceRegistration(string output, string workspace, string? temporary = null, string? originalSource = null)
+    internal CompressionWorkspaceRegistration(string output, string workspace, string? temporary = null, string? originalSource = null,
+        CompressionSourceSnapshot? recoverySnapshot = null, Guid? volumeGroup = null)
     {
         ApplicationDataDirectory.CreatePrivate(Registry);
         _record = new Registration { Output = Path.GetFullPath(output), Workspace = workspace,
-            Temporary = temporary, OriginalSource = originalSource };
+            Temporary = temporary, OriginalSource = originalSource, RecoverySnapshot = recoverySnapshot?.Path, VolumeGroup = volumeGroup,
+            RecoveryPreserveFullData = recoverySnapshot?.Entries[0].FullData is not null,
+            RecoveryDigest = recoverySnapshot is null ? null : SourceRecovery.Digest(recoverySnapshot.Entries) };
         var id = Path.GetFileName(workspace)[Path.GetFileName(workspace).LastIndexOf('-')..];
         _path = Path.Combine(Registry, "workspace" + id + ".json");
         _lease = new FileStream(_path + ".lock", FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
-        try { Save(); }
-        catch { _lease.Dispose(); throw; }
+        var saved = false;
+        try
+        {
+            Save();
+            saved = true;
+            // 在隔离来源前持久标记依赖。登记损坏时也不能把唯一可用的冻结副本当成垃圾。
+            if (Dependency(_record) is { } marker)
+            {
+                using var file = new FileStream(marker, FileMode.CreateNew, FileAccess.Write, FileShare.Read);
+                file.Flush(true);
+            }
+        }
+        catch
+        {
+            // 不删除创建前就存在的同名记录，也不触碰无法确认归属的依赖标记。
+            try { if (saved) File.Delete(_path); }
+            finally { _lease.Dispose(); }
+            throw;
+        }
     }
 
     internal void Preserve() => _preserve = true;
+    internal Registration Record => _record;
+
+    private static string SnapshotWorkspace(string snapshot) => Path.GetDirectoryName(Path.GetDirectoryName(snapshot)!)!;
+
+    private static string? Dependency(Registration record) => record.RecoverySnapshot is null ? null :
+        Path.Combine(SnapshotWorkspace(record.RecoverySnapshot), Path.GetFileName(record.Workspace) + ".pending");
+
+    private static string CommitPath(string snapshot, Guid group) =>
+        Path.Combine(SnapshotWorkspace(snapshot), $".batchcompress-group-{group:N}.committed");
+
+    internal static void CommitVolumeGroup(string snapshot, Guid group)
+    {
+        // 所有卷都完成后只发布一次组标记。逐条撤销登记时退出也不会只恢复一部分卷。
+        var marker = CommitPath(snapshot, group);
+        using (var file = new FileStream(marker + ".tmp", FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            file.Flush(true);
+        File.Move(marker + ".tmp", marker);
+    }
+
+    internal static bool HasRecoveryDependents(string workspace) => Directory.Exists(workspace) &&
+        Directory.EnumerateFiles(workspace, ".batchcompress-source-*.pending").Any();
+
+    private static void Complete(string registration, Registration record)
+    {
+        if (Dependency(record) is { } marker && Directory.Exists(Path.GetDirectoryName(marker))) File.Delete(marker);
+        File.Delete(registration);
+    }
 
     private void Save()
     {
@@ -38,10 +87,12 @@ internal sealed class CompressionWorkspaceRegistration : IDisposable
 
     public void Dispose()
     {
+        if (_disposed) return;
+        _disposed = true;
         try
         {
             if (!_preserve && !Directory.Exists(_record.Workspace) &&
-                (_record.Temporary is null || !Directory.Exists(_record.Temporary))) File.Delete(_path);
+                (_record.Temporary is null || !Directory.Exists(_record.Temporary))) Complete(_path, _record);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { /* 保留登记供下次安全重试。 */ }
         finally
@@ -56,10 +107,12 @@ internal sealed class CompressionWorkspaceRegistration : IDisposable
         string? selectedReference = null, Action? validateSelection = null)
     {
         if (!Directory.Exists(Registry)) return;
-        foreach (var registration in Directory.EnumerateFiles(Registry, "*.json"))
+        var registrations = Directory.EnumerateFiles(Registry, "*.json")
+            .Where(path => selectedReference is null || VolumeAwarePathComparer.Instance.Equals(path, selectedReference))
+            .OrderByDescending(IsSourceRecovery);
+        foreach (var registration in registrations)
         {
             token.ThrowIfCancellationRequested();
-            if (selectedReference is not null && !VolumeAwarePathComparer.Instance.Equals(registration, selectedReference)) continue;
             FileStream lease;
             try { lease = new FileStream(registration + ".lock", FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None); }
             catch (IOException) { continue; }
@@ -73,30 +126,38 @@ internal sealed class CompressionWorkspaceRegistration : IDisposable
                     if (!VolumeAwarePathComparer.Instance.Equals(record.Output, Path.GetFullPath(output))) continue;
                     // 归档事务仍需要暂存源判断已发布成员，恢复完成前不能清理它。
                     if (File.Exists(record.Output + CompressionOutputTransaction.JournalSuffix)) continue;
+                    if (record.OriginalSource is null && HasRecoveryDependents(record.Workspace))
+                    { warn($"工作区仍被来源恢复记录引用，暂缓清理：{record.Workspace}"); continue; }
                     protection?.EnsureUnprotected(record.Workspace, includeDescendants: true);
                     if (record.OriginalSource is not null)
                     {
-                        var frozen = Path.Combine(record.Workspace, Path.GetFileName(record.OriginalSource));
-                        if (File.Exists(frozen) || Directory.Exists(frozen))
+                        var isolated = Path.Combine(record.Workspace, Path.GetFileName(record.OriginalSource));
+                        if (record.RecoverySnapshot is not null)
                         {
-                            if (File.Exists(record.OriginalSource) || Directory.Exists(record.OriginalSource))
-                            { warn($"原来源路径已占用，保留冻结来源及登记：{frozen}"); continue; }
-                            if (Directory.Exists(frozen)) Directory.Move(frozen, record.OriginalSource);
-                            else File.Move(frozen, record.OriginalSource);
+                            protection?.EnsureUnprotected(record.RecoverySnapshot, includeDescendants: true);
+                            if (record.VolumeGroup is { } group && SourceRecovery.Exists(CommitPath(record.RecoverySnapshot, group)))
+                                warn($"分卷后处理已整组提交，仅清理空隔离区：{record.Workspace}");
+                            else SourceRecovery.Restore(record, warn, token);
+                        }
+                        else if (SourceRecovery.Exists(isolated))
+                        {
+                            // 没有逐项删除的旧记录只尝试同卷归还，不覆盖后来创建的来源。
+                            if (Directory.Exists(isolated)) Directory.Move(isolated, record.OriginalSource);
+                            else File.Move(isolated, record.OriginalSource);
                             warn($"已恢复中断后处理的来源：{record.OriginalSource}");
                         }
                         if (Directory.Exists(record.Workspace)) Directory.Delete(record.Workspace, false);
                     }
-                    else if (Directory.Exists(record.Workspace)) Directory.Delete(record.Workspace, true);
+                    else if (Directory.Exists(record.Workspace)) CompressionSourceSnapshot.DeleteTree(record.Workspace);
                     if (record.Temporary is not null)
                     {
                         protection?.EnsureUnprotected(record.Temporary, includeDescendants: true);
-                        if (Directory.Exists(record.Temporary)) Directory.Delete(record.Temporary, true);
+                        if (Directory.Exists(record.Temporary)) CompressionSourceSnapshot.DeleteTree(record.Temporary);
                     }
-                    File.Delete(registration);
+                    Complete(registration, record);
                     warn($"已回收无活动租约的压缩工作区：{record.Workspace}");
                 }
-                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or ArgumentException)
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or ArgumentException or NotSupportedException)
                 { warn($"工作区恢复保留登记等待重试：{registration}；{ex.Message}"); }
             }
             if (OperatingSystem.IsWindows() && !File.Exists(registration))
@@ -120,7 +181,36 @@ internal sealed class CompressionWorkspaceRegistration : IDisposable
                 record.OriginalSource is null ? ".batchcompress-update-" : ".batchcompress-source-")) return false;
         var expectedParent = Path.GetDirectoryName(record.OriginalSource ?? record.Output);
         if (expectedParent is null || !VolumeAwarePathComparer.Instance.Equals(expectedParent, Path.GetDirectoryName(record.Workspace))) return false;
+        if (record.RecoverySnapshot is not null)
+        {
+            if (record.OriginalSource is null || record.RecoveryDigest is not { Length: 64 } ||
+                !record.RecoveryDigest.All(Uri.IsHexDigit) || !Path.IsPathFullyQualified(record.RecoverySnapshot) ||
+                Path.GetFullPath(record.RecoverySnapshot) != record.RecoverySnapshot ||
+                !VolumeAwarePathComparer.Instance.Equals(Path.GetFileName(record.RecoverySnapshot), Path.GetFileName(record.OriginalSource)))
+                return false;
+            var inputs = Path.GetDirectoryName(record.RecoverySnapshot);
+            var backupWorkspace = inputs is null ? null : Path.GetDirectoryName(inputs);
+            if (inputs is null || backupWorkspace is null || Path.GetFileName(inputs) != "inputs" ||
+                !SafeDirectory(backupWorkspace, ".batchcompress-update-") ||
+                !VolumeAwarePathComparer.Instance.Equals(Path.GetDirectoryName(backupWorkspace), Path.GetDirectoryName(record.Output)) ||
+                !VolumeAwarePathComparer.Instance.Equals(FileSystemPathIdentity.ResolveBestEffort(inputs), inputs) ||
+                !FileSystemPathIdentity.IsStrictDescendant(record.RecoverySnapshot, backupWorkspace, backupWorkspace))
+                return false;
+        }
+        else if (record.RecoveryPreserveFullData || record.RecoveryDigest is not null || record.VolumeGroup is not null) return false;
         return record.Temporary is null || SafeDirectory(record.Temporary, ".batchcompress-temp-");
+    }
+
+    private static bool IsSourceRecovery(string path)
+    {
+        try
+        {
+            using var document = JsonDocument.Parse(File.ReadAllText(path));
+            return document.RootElement.ValueKind == JsonValueKind.Object &&
+                document.RootElement.TryGetProperty(nameof(Registration.OriginalSource), out var value) &&
+                value.ValueKind == JsonValueKind.String;
+        }
+        catch (Exception ex) when (ex is IOException or JsonException or UnauthorizedAccessException) { return false; }
     }
 
     private static bool SafeDirectory(string directory, string prefix)
@@ -138,5 +228,9 @@ internal sealed class CompressionWorkspaceRegistration : IDisposable
         public string Workspace { get; set; } = "";
         public string? Temporary { get; set; }
         public string? OriginalSource { get; set; }
+        public string? RecoverySnapshot { get; set; }
+        public string? RecoveryDigest { get; set; }
+        public Guid? VolumeGroup { get; set; }
+        public bool RecoveryPreserveFullData { get; set; }
     }
 }

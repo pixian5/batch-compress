@@ -209,7 +209,7 @@ internal sealed class DecompressionItemAdapter : IBatchItemAdapter<FileEntry>
                 outputDirectory, message => Log(LogLevel.Warning, message), message => Log(LogLevel.Debug, message),
                 protectedInputs: _protectedInputs, preserveFullData: prepared.Options.PreserveFullData);
             // GPT-6：需要移除归档时只读取冻结整组副本，来源变化不能影响已完成的提取证明。
-            using var inputWorkspace = _options.DeleteSourceAfter || _options.MoveSourceAfter || prepared.Options.PreserveFullData
+            var inputWorkspace = prepared.Workspace = _options.DeleteSourceAfter || _options.MoveSourceAfter || prepared.Options.PreserveFullData
                 ? new CompressionUpdateWorkspace(prepared.ArchivePath, message => Log(LogLevel.Warning, message)) : null;
             var inputs = new List<(string Source, CompressionSourceSnapshot Snapshot)>();
             var entryPath = prepared.ArchivePath;
@@ -244,7 +244,8 @@ internal sealed class DecompressionItemAdapter : IBatchItemAdapter<FileEntry>
                     await transaction.CommitAsync(prepared.Options.ExistingFileMode, result.RenameConflictingExtractedFiles, cancellationToken);
                 if (proof is not null)
                     prepared.PostProcessGuard = new ExtractionPostProcessGuard(outputDirectory, proof,
-                        relative => transaction.ResolvePublishedPath(relative), inputs, message => Log(LogLevel.Warning, message));
+                        relative => transaction.ResolvePublishedPath(relative), inputs, message => Log(LogLevel.Warning, message),
+                        message => Log(LogLevel.Debug, message));
                 if (preservation is not null) result = result with { SourcePreservationReason = preservation };
             }
             return result;
@@ -302,6 +303,6 @@ internal sealed class DecompressionItemAdapter : IBatchItemAdapter<FileEntry>
 
     public void OnExecutionFailed(PreparedBatchItem item)
     {
-        // ExecuteAsync 的事务已完成提交/回滚与暂存清理，重复失败回调无需文件系统副作用。
+        // 发布事务自行回滚，冻结工作区由条目统一释放。
     }
 }

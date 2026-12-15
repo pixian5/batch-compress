@@ -1,3 +1,4 @@
+using System;
 using BatchCompress.Avalonia.Core.Interfaces;
 
 namespace BatchCompress.Avalonia.Core.Services.Pipeline;
@@ -8,8 +9,12 @@ namespace BatchCompress.Avalonia.Core.Services.Pipeline;
 /// （显示名、进度定位路径、引擎选项、启动/成功消息与命令前缀），
 /// 压缩/解压各自的执行细节（源路径、分卷解析结果、输出快照等）由子类补充。
 /// </summary>
-public abstract class PreparedBatchItem
+public abstract class PreparedBatchItem : IDisposable
 {
+    // 引擎完成时仍可能需要从冻结副本回滚。串行与并发管线都在整个条目结束时释放它。
+    internal CompressionUpdateWorkspace? Workspace { get; set; }
+    public void Dispose() => Workspace?.Dispose();
+
     /// <summary>条目显示名：刷新 CurrentFile 并参与成功/失败消息。</summary>
     public required string DisplayName { get; init; }
 

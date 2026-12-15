@@ -279,7 +279,7 @@ internal sealed class CompressionItemAdapter : IBatchItemAdapter<string>
         CompressionOutputTransaction transaction, IReadOnlyList<string> originals,
         bool updating, CancellationToken cancellationToken)
     {
-        using var workspace = new CompressionUpdateWorkspace(item.OutputPath, message => Log(LogLevel.Warning, message),
+        var workspace = item.Workspace = new CompressionUpdateWorkspace(item.OutputPath, message => Log(LogLevel.Warning, message),
             item.Options.TempDirectory);
         item.Options.TempDirectory = workspace.TemporaryDirectory;
         Log(LogLevel.Debug, $"压缩任务私有目录：{item.OutputPath} -> {workspace.OutputPath}；更新：{updating}");
@@ -306,7 +306,7 @@ internal sealed class CompressionItemAdapter : IBatchItemAdapter<string>
             frozen = snapshot;
             if (item.RequiresSourceProtection)
                 item.PostProcessGuard = new CompressionPostProcessGuard(item.SourcePath, item.OutputPath,
-                    snapshot, message => Log(LogLevel.Warning, message));
+                    snapshot, message => Log(LogLevel.Warning, message), message => Log(LogLevel.Debug, message));
             input = snapshot.Path;
         }
         ArchiveResult result;

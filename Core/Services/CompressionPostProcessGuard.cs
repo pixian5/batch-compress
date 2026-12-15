@@ -11,9 +11,8 @@ namespace BatchCompress.Avalonia.Core.Services;
 
 // GPT-6：来源先隔离再验证；Windows共享保护与Linux读租约分别保护产物，关键步骤复核路径身份。
 internal sealed class CompressionPostProcessGuard(string source, string output,
-    CompressionSourceSnapshot snapshot, Action<string> warn) : IPostProcessGuard
+    CompressionSourceSnapshot snapshot, Action<string> warn, Action<string>? trace = null) : IPostProcessGuard
 {
-    internal CompressionSourceSnapshot Snapshot => snapshot;
     private readonly Dictionary<string, string> _outputHashes = new(StringComparer.Ordinal);
 
     internal async Task CaptureOutputsAsync(string stagedOutput, CancellationToken token)
@@ -28,10 +27,11 @@ internal sealed class CompressionPostProcessGuard(string source, string output,
     public IReadOnlyList<string> Apply(PostProcessRequest request, CancellationToken token)
     {
         using var phase = new PhaseMeasurement("compress.postprocess", source, warn);
-        var locks = new List<ProtectedFile>();
+        var locks = new HashSet<ProtectedFile>();
         string? quarantine = null;
         var moved = false;
         var succeeded = false;
+        var deletionStarted = false;
         var root = "";
         CompressionWorkspaceRegistration? registration = null;
         try
@@ -53,7 +53,8 @@ internal sealed class CompressionPostProcessGuard(string source, string output,
             if (request.Mode == PostProcessMode.Move && (File.Exists(moveTarget) || Directory.Exists(moveTarget)))
                 return [string.Format(LocalizationService.Instance.Strings.PostProcessMoveTargetExists, request.ItemLabel, moveTarget)];
             quarantine = Path.Combine(Path.GetDirectoryName(source)!, ".batchcompress-source-" + Guid.NewGuid().ToString("N"));
-            registration = new CompressionWorkspaceRegistration(output, quarantine, originalSource: source);
+            registration = new CompressionWorkspaceRegistration(output, quarantine, originalSource: source,
+                recoverySnapshot: request.Mode == PostProcessMode.Delete ? snapshot : null);
             ApplicationDataDirectory.CreatePrivate(quarantine);
             root = Path.Combine(quarantine, Path.GetFileName(source));
             token.ThrowIfCancellationRequested();
@@ -85,13 +86,23 @@ internal sealed class CompressionPostProcessGuard(string source, string output,
             }
             else
             {
-                // 进入不可逆阶段后逐目标检查取消，若中途取消则恢复剩余来源，完整冻结版本仍在归档内。
+                // 逐项删除期间仍可取消；中途取消或失败时 finally 会从冻结副本恢复整棵来源树。
+                token.ThrowIfCancellationRequested();
+                trace?.Invoke($"来源删除提交开始：{source}；成员：{sourceLocks.Count}");
                 foreach (var entry in sourceLocks.OrderBy(entry => entry.Directory).ThenByDescending(entry => entry.Relative.Length))
                 {
                     token.ThrowIfCancellationRequested();
                     foreach (var outputLock in outputLocks) outputLock.Validate();
-                    entry.Handle.Delete(); entry.Handle.Dispose(); locks.Remove(entry.Handle);
+                    entry.Handle.Validate();
+                    trace?.Invoke($"来源删除成员开始：{entry.Relative}");
+                    token.ThrowIfCancellationRequested();
+                    entry.Handle.Delete();
+                    deletionStarted = true;
+                    entry.Handle.Dispose(); locks.Remove(entry.Handle);
+                    trace?.Invoke($"来源删除成员完成：{entry.Relative}");
                 }
+                token.ThrowIfCancellationRequested();
+                foreach (var outputLock in outputLocks) outputLock.Validate();
                 moved = false;
             }
             succeeded = true;
@@ -102,17 +113,19 @@ internal sealed class CompressionPostProcessGuard(string source, string output,
         finally
         {
             foreach (var handle in locks) handle.Dispose();
-            if (moved)
+            try
             {
-                try
-                {
-                    if (File.Exists(source) || Directory.Exists(source)) warn($"来源原路径被占用，保留隔离副本：{root}");
-                    else Move(root, source);
-                }
-                catch (Exception ex) { warn($"恢复来源位置失败，内容仍保留在：{root}；{ex.Message}"); }
+                // 一旦已经删除成员就必须整树恢复。取消只停止提交，不可中断归还动作。
+                if (moved && deletionStarted) SourceRecovery.Restore(registration!.Record, warn, CancellationToken.None);
+                else if (moved) Move(root, source);
+                if (quarantine is not null && Directory.Exists(quarantine)) Directory.Delete(quarantine, false);
             }
-            if (quarantine is not null && Directory.Exists(quarantine) && !Directory.EnumerateFileSystemEntries(quarantine).Any()) Directory.Delete(quarantine);
-            registration?.Dispose();
+            catch (Exception ex)
+            {
+                registration?.Preserve();
+                warn($"来源或隔离区需继续检查，保留登记：{source}；隔离位置：{quarantine}；{ex.Message}");
+            }
+            finally { registration?.Dispose(); }
             if (succeeded) warn($"来源后处理已验证归档组与冻结内容：{source}");
         }
     }
