@@ -59,6 +59,15 @@ internal static class WindowsFullMetadata
 
     internal static void Copy(string source, string target, CancellationToken token)
     {
+        CopyStreams(source, target, token);
+        WindowsArchiveSecurityMetadata.Write(source, target);
+        File.SetAttributes(target, File.GetAttributes(source));
+        ApplySecurity(target, ReadSecurity(source));
+    }
+
+    // 恢复已有内部权限流的冻结文件时只复制全部数据流，仍支持大文件复制中途取消。
+    internal static void CopyStreams(string source, string target, CancellationToken token)
+    {
         token.ThrowIfCancellationRequested();
         var cancelled = false;
         Progress callback = (_, _, _, _, _, _, _, _, _) => token.IsCancellationRequested ? 1u : 0u;
@@ -68,9 +77,6 @@ internal static class WindowsFullMetadata
             throw Error(source);
         }
         token.ThrowIfCancellationRequested();
-        WindowsArchiveSecurityMetadata.Write(source, target);
-        File.SetAttributes(target, File.GetAttributes(source));
-        ApplySecurity(target, ReadSecurity(source));
     }
 
     private static IOException Error(string path)

@@ -498,6 +498,16 @@ internal static partial class Program
     private static int ExerciseWorkspaceCrash(string root, string kind)
     {
         var target = Path.Combine(root, "source.txt.7z");
+        if (kind is "repair-copy" or "repair-moved")
+        {
+            // 复制到一半、或首项已移进隔离区后真实退出，不执行暂存与租约的释放逻辑。
+            var prefix = kind == "repair-copy" ? "来源恢复复制进度：" : "来源恢复补齐完成：";
+            CompressionWorkspaceRegistration.Recover(Path.Combine(root, "out", "tree.7z"), message =>
+            {
+                if (message.StartsWith(prefix, StringComparison.Ordinal)) Environment.Exit(0);
+            }, null, CancellationToken.None);
+            return 5;
+        }
         if (kind is "volumes-deleting" or "volumes-committed")
         {
             var first = Path.Combine(root, "data.7z.001");

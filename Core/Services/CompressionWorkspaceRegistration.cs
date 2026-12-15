@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
@@ -25,8 +26,7 @@ internal sealed class CompressionWorkspaceRegistration : IDisposable
             Temporary = temporary, OriginalSource = originalSource, RecoverySnapshot = recoverySnapshot?.Path, VolumeGroup = volumeGroup,
             RecoveryPreserveFullData = recoverySnapshot?.Entries[0].FullData is not null,
             RecoveryDigest = recoverySnapshot is null ? null : SourceRecovery.Digest(recoverySnapshot.Entries) };
-        var id = Path.GetFileName(workspace)[Path.GetFileName(workspace).LastIndexOf('-')..];
-        _path = Path.Combine(Registry, "workspace" + id + ".json");
+        _path = RegistrationPath(workspace);
         _lease = new FileStream(_path + ".lock", FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
         var saved = false;
         try
@@ -51,6 +51,24 @@ internal sealed class CompressionWorkspaceRegistration : IDisposable
 
     internal void Preserve() => _preserve = true;
     internal Registration Record => _record;
+
+    private static string RegistrationPath(string workspace)
+    {
+        var name = Path.GetFileName(workspace);
+        return Path.Combine(Registry, "workspace" + name[name.LastIndexOf('-')..] + ".json");
+    }
+
+    private static string[] InterruptedCopyRegistrations(string isolated)
+    {
+        // 按本条隔离目录的直接子项定位候选登记。多卷恢复不用为每一卷再扫描全部任务。
+        var parent = Path.GetDirectoryName(isolated)!;
+        const string prefix = ".batchcompress-update-";
+        if (!Directory.Exists(parent)) return [];
+        return Directory.EnumerateDirectories(parent, prefix + "*")
+            .Where(path => !VolumeAwarePathComparer.Instance.Equals(path, isolated) &&
+                Guid.TryParseExact(Path.GetFileName(path)[prefix.Length..], "N", out _))
+            .Select(RegistrationPath).ToArray();
+    }
 
     private static string SnapshotWorkspace(string snapshot) => Path.GetDirectoryName(Path.GetDirectoryName(snapshot)!)!;
 
@@ -104,15 +122,17 @@ internal sealed class CompressionWorkspaceRegistration : IDisposable
     }
 
     internal static void Recover(string output, Action<string> warn, ProtectedCompressionSources? protection, CancellationToken token,
-        string? selectedReference = null, Action? validateSelection = null)
+        string? selectedReference = null, Action? validateSelection = null, bool stagingOnly = false)
     {
         if (!Directory.Exists(Registry)) return;
-        var registrations = Directory.EnumerateFiles(Registry, "*.json")
+        IEnumerable<string> registrations = stagingOnly ? InterruptedCopyRegistrations(output) : Directory.EnumerateFiles(Registry, "*.json")
             .Where(path => selectedReference is null || VolumeAwarePathComparer.Instance.Equals(path, selectedReference))
             .OrderByDescending(IsSourceRecovery);
         foreach (var registration in registrations)
         {
             token.ThrowIfCancellationRequested();
+            // 前一条来源记录可能已回收本次枚举中的复制暂存登记，避免重新创建空租约。
+            if (!File.Exists(registration)) continue;
             FileStream lease;
             try { lease = new FileStream(registration + ".lock", FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None); }
             catch (IOException) { continue; }
@@ -124,6 +144,8 @@ internal sealed class CompressionWorkspaceRegistration : IDisposable
                     if (!File.Exists(registration)) continue;
                     var record = ReadValid(registration);
                     if (!VolumeAwarePathComparer.Instance.Equals(record.Output, Path.GetFullPath(output))) continue;
+                    if (stagingOnly && (record.OriginalSource is not null || record.Temporary is not null ||
+                        VolumeAwarePathComparer.Instance.Equals(record.Workspace, output))) continue;
                     // 归档事务仍需要暂存源判断已发布成员，恢复完成前不能清理它。
                     if (File.Exists(record.Output + CompressionOutputTransaction.JournalSuffix)) continue;
                     if (record.OriginalSource is null && HasRecoveryDependents(record.Workspace))
@@ -137,7 +159,13 @@ internal sealed class CompressionWorkspaceRegistration : IDisposable
                             protection?.EnsureUnprotected(record.RecoverySnapshot, includeDescendants: true);
                             if (record.VolumeGroup is { } group && SourceRecovery.Exists(CommitPath(record.RecoverySnapshot, group)))
                                 warn($"分卷后处理已整组提交，仅清理空隔离区：{record.Workspace}");
-                            else SourceRecovery.Restore(record, warn, token);
+                            else
+                            {
+                                // 进程可能在写入暂存文件时退出。仅回收以本条隔离路径为目标的已登记私有目录，
+                                // 不按名称递归删除隔离区，不触碰活动租约或外部新增内容。
+                                Recover(isolated, warn, protection, token, stagingOnly: true);
+                                SourceRecovery.Restore(record, warn, token);
+                            }
                         }
                         else if (SourceRecovery.Exists(isolated))
                         {

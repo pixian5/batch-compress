@@ -11,18 +11,19 @@ namespace BatchCompress.Avalonia.Core.Services;
 // GPT-6：仅在需要删除/移动时复制来源；归档读取冻结副本，随后用内容摘要核对原来源。
 internal sealed record CompressionSourceSnapshot(string Path, bool IsDirectory, IReadOnlyList<CompressionSourceEntry> Entries)
 {
-    internal static async Task<CompressionSourceSnapshot> CopyAsync(string source, string parent, CancellationToken token, bool preserveFullData = false)
+    internal static async Task<CompressionSourceSnapshot> CopyAsync(string source, string parent, CancellationToken token,
+        bool preserveFullData = false, Action<string, long>? copyProgress = null)
     {
         Directory.CreateDirectory(parent);
         var target = System.IO.Path.Combine(parent, System.IO.Path.GetFileName(source));
         var entries = new List<CompressionSourceEntry>();
         var directory = Directory.Exists(source);
-        await Copy(source, target, "", entries, token, preserveFullData).ConfigureAwait(false);
+        await Copy(source, target, "", entries, token, preserveFullData, copyProgress).ConfigureAwait(false);
         return new CompressionSourceSnapshot(target, directory, entries);
     }
 
     private static async Task Copy(string source, string target, string relative,
-        List<CompressionSourceEntry> entries, CancellationToken token, bool full)
+        List<CompressionSourceEntry> entries, CancellationToken token, bool full, Action<string, long>? copyProgress)
     {
         token.ThrowIfCancellationRequested();
         var attributes = File.GetAttributes(source);
@@ -37,7 +38,7 @@ internal sealed record CompressionSourceSnapshot(string Path, bool IsDirectory, 
             entries.Add(new(relative, true, "", metadata, extra));
             foreach (var child in Directory.EnumerateFileSystemEntries(source).Order(StringComparer.Ordinal))
                 await Copy(child, System.IO.Path.Combine(target, System.IO.Path.GetFileName(child)),
-                    System.IO.Path.Combine(relative, System.IO.Path.GetFileName(child)), entries, token, full).ConfigureAwait(false);
+                    System.IO.Path.Combine(relative, System.IO.Path.GetFileName(child)), entries, token, full, copyProgress).ConfigureAwait(false);
             metadata.Verify(source, full);
             if (full) CopyFullMetadata(source, target, token);
             // GPT-6：目录流写入会更新时间；所有流与权限复制结束后再恢复冻结时间。
@@ -65,11 +66,19 @@ internal sealed record CompressionSourceSnapshot(string Path, bool IsDirectory, 
                     FileOptions.Asynchronous | FileOptions.SequentialScan))
                 {
                     var buffer = new byte[81920];
+                    long nextReport = 0;
                     int count;
                     while ((count = await input.ReadAsync(buffer, token).ConfigureAwait(false)) > 0)
                     {
                         await output.WriteAsync(buffer.AsMemory(0, count), token).ConfigureAwait(false);
                         digest.AppendData(buffer, 0, count);
+                        // 恢复时记录首个写入块及后续大文件进度，普通冻结不启用回调。
+                        if (copyProgress is not null && output.Position >= nextReport)
+                        {
+                            copyProgress(target, output.Position);
+                            token.ThrowIfCancellationRequested();
+                            nextReport = output.Position + 16 * 1024 * 1024;
+                        }
                     }
                     await output.FlushAsync(token).ConfigureAwait(false);
                 }
