@@ -57,8 +57,26 @@ public sealed class SevenZipArchiveEngine : IArchiveEngine
 
         try
         {
-            var arguments = SevenZipCommandBuilder.BuildCompressionArguments(input, output, options);
-            var result = await ExecuteAsync(arguments, cancellationToken, options.OutputLineHandler).ConfigureAwait(false);
+            var arguments = SevenZipCommandBuilder.BuildCompressionArguments(input, output, options).ToList();
+            ArchiveResult result;
+            if (options.PreserveFullData && OperatingSystem.IsWindows())
+            {
+                // 权限清单随原始输入一起入包，独立目录避免与用户文件重名。
+                var directory = Directory.CreateTempSubdirectory("bc-wim-");
+                var manifest = WindowsArchiveSecurityMetadata.ManifestPath(directory.FullName);
+                try
+                {
+                    WindowsArchiveSecurityMetadata.WriteManifest(input, manifest, cancellationToken);
+                    arguments.Add(manifest);
+                    result = await ExecuteAsync(arguments, cancellationToken, options.OutputLineHandler).ConfigureAwait(false);
+                }
+                finally
+                {
+                    File.Delete(manifest);
+                    directory.Delete();
+                }
+            }
+            else result = await ExecuteAsync(arguments, cancellationToken, options.OutputLineHandler).ConfigureAwait(false);
             // 0.8.22：创建阶段返回码 1（有文件未写入）直接判失败，不再进入校验阶段。
             result = CompressionWarningPolicy.Apply(result, "7-Zip");
             if (!result.Success || !options.TestArchive)

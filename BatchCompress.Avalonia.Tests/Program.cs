@@ -31,11 +31,6 @@ internal static partial class Program
             return ExerciseProtectedRestore(restoreFixture, restorePhase);
         if (args is ["--exercise-workspace-crash", var workspaceFixture, var workspaceKind])
             return ExerciseWorkspaceCrash(workspaceFixture, workspaceKind);
-        if (args is ["--exercise-linux-lease-writer", var leasePath])
-        {
-            File.WriteAllText(leasePath, "writer after lease");
-            return 0;
-        }
 
         var tests = new (string Name, Func<Task> Run)[]
         {
@@ -226,40 +221,37 @@ internal static partial class Program
             ("最终取消阻止关机", TestFinalCancellationBlocksShutdown),
             ("压缩卷组切换与更新限制", TestCompressionVolumeChangesAndLimits),
             ("压缩恢复范围与进程中断", TestCompressionRecoveryScopeAndCrash),
+            ("分卷预检提示范围与命令行输出", TestVolumePreflightNotice),
             ("预检索引性能与及时取消", TestPreflightIndexesAndCancellation),
             ("预检索引保留原有碰撞规则", TestPreflightIndexPreservesCollisionRules),
-            ("冻结来源保护修改及丢失产物", TestSourceSnapshotProtectsChangedContent),
+            ("直读来源并保护修改及丢失产物", TestDirectInputPostProcessing),
             ("命令结果取消保留来源", TestCommandOutputCancellationKeepsSources),
             ("后处理每目标取消检查", TestPostProcessChecksEachTargetCancellation),
             ("原子归档恢复中断重试", TestAtomicCompressionRestoreRetry),
             ("已登记工作区崩溃回收", TestRegisteredWorkspaceCrashRecovery),
             ("更新归档逐成员验证后处理", TestVerifiedUpdatePostProcessing),
             ("恢复管理范围与活动保护", TestRecoveryManagementSafety),
-            ("Linux受保护文件读租约", TestLinuxProtectedFileLease),
+            ("工作区空租约清理与接管保护", TestWorkspaceLeaseCleanup),
+            ("旧版来源恢复登记只读保留", TestLegacyWorkspaceProtection),
             ("解压后处理逐成员发布证明", TestExtractionPostProcessContentProof),
             ("解压后来源替换与输出变化保护", TestExtractionPostProcessChangedPaths),
             ("来源时间属性与备用数据流保护", TestSourceMetadataAndAlternateStreams),
             ("恢复记录变化完整校验与结果状态", TestRecoverySelectionAndValidation),
             ("解压目录分卷及并发后处理", TestExtractionDirectoryVolumesAndConcurrency),
             ("恢复复制取消后完整重试", TestRecoveryCopyCancellationRetry),
-            ("压缩来源后处理中途回滚", TestProtectedCompressionPostProcessRollback),
-            ("扩展数据来源删除取消后完整回滚", TestFullDataPostProcessRollback),
-            ("解压分卷后处理中途回滚", TestProtectedExtractionGroupRollback),
-            ("分卷整组提交前后进程中断恢复", TestVolumeGroupCommitCrash),
-            ("崩溃后由冻结副本恢复来源", TestPartialSourceWorkspaceRecovery),
-            ("冻结副本被改写与原路径冲突重试", TestRecoveryDoesNotOverwriteOrTrustAlteredCopy),
-            ("增量恢复仅补齐缺失文件与目录", TestRecoveryReusesVerifiedFiles),
-            ("增量恢复保留权限与备用流", TestRecoveryReusesFullData),
-            ("增量恢复写入空间不足及取消重试", TestRecoveryCopyFailureRetry),
-            ("增量恢复复制及补齐后进程中断重试", TestRecoveryCopyCrashRetry),
-            ("增量恢复暂存登记范围与活动保护", TestRecoveryStagingScope),
-            ("增量恢复并发占用与等长改写保护", TestRecoveryMutationDuringCopy),
+            ("直接删除中途取消保留剩余成员与归档", TestDirectDeleteCancellation),
+            ("直接解压原始分卷与失败保留来源", TestDirectArchiveInputs),
+            ("分卷移动取消回移与删除取消无额外警告", TestDirectVolumeInterruption),
+            ("直接删除失败只报告实际出错路径", TestDirectDeleteFailure),
+            ("权限清单只读输入和成员严格匹配", TestDirectWimManifest),
+            ("目录及子项逐个核对后关闭文件", TestDirectHandles),
             ("只读工作区与链接清理边界", TestPrivateWorkspaceCleanupBoundaries),
             ("完整数据流权限与扩展属性往返", TestFullDataRoundTrip),
             ("Linux只读文件和目录扩展属性往返与冲突清理", TestLinuxReadonlyMetadata),
             ("Linux只读目录提交取消与中断恢复", TestLinuxReadonlyRollback),
-            ("完整数据格式边界与单次复制摘要", TestFullDataFormatAndCopyDigest),
+            ("完整数据格式边界与来源清单", TestFullDataFormatAndManifest),
             ("完整数据目标冲突及元数据变化保护", TestFullDataConflictAndChangedMetadata),
+            ("阶段日志当前进程边界采样", TestPhaseMeasurementBoundaries),
             ("扩展数据提交竞态与TAR成员边界", TestFullDataCommitAndTarBoundaries),
             ("GNU PAX多行二进制元数据与畸形归档边界", TestPaxMetadataAndMalformedHeaders)
         };

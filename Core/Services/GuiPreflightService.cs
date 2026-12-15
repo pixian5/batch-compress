@@ -110,7 +110,7 @@ public static class GuiPreflightService
         var issueCount = issueLines.Count;
         var canExecute = issueCount == 0 && readyCount > 0;
         var summaryText = BuildSummaryText(
-            canExecute, readyCount, skippedCount, missingPaths, issueLines,
+            readyCount, skippedCount, missingPaths, issueLines,
             options.MaxConcurrency, recommendedConcurrency);
 
         return new GuiPreflightSummary(canExecute, readyCount, skippedCount, missingPaths.Count, issueCount, summaryText);
@@ -133,6 +133,7 @@ public static class GuiPreflightService
 
         var missingPaths = new List<string>();
         var seenArchives = new HashSet<string>(VolumeAwarePathComparer.Instance);
+        var hasUncheckedVolumes = false;
         var skippedCount = 0;
         var readyCount = 0;
 
@@ -171,14 +172,16 @@ public static class GuiPreflightService
                 continue;
             }
 
+            // 提示按批次展示一次，不计入阻断项，也不为已跳过的归档提示。
+            hasUncheckedVolumes |= inspection.HasUncheckedVolumeContents;
             readyCount++;
         }
 
         var issueCount = issueLines.Count;
         var canExecute = issueCount == 0 && readyCount > 0;
         var summaryText = BuildSummaryText(
-            canExecute, readyCount, skippedCount, missingPaths, issueLines,
-            options.MaxConcurrency, recommendedConcurrency);
+            readyCount, skippedCount, missingPaths, issueLines,
+            options.MaxConcurrency, recommendedConcurrency, canExecute && hasUncheckedVolumes);
 
         return new GuiPreflightSummary(canExecute, readyCount, skippedCount, missingPaths.Count, issueCount, summaryText);
     }
@@ -201,13 +204,13 @@ public static class GuiPreflightService
     }
 
     private static string BuildSummaryText(
-        bool canExecute,
         int readyCount,
         int skippedCount,
         IReadOnlyList<string> missingPaths,
         IReadOnlyList<string> issueLines,
         int currentConcurrency,
-        int recommendedConcurrency)
+        int recommendedConcurrency,
+        bool hasUncheckedVolumes = false)
     {
         var lines = new List<string>();
         if (issueLines.Count > 0 || missingPaths.Count > 0 && readyCount == 0)
@@ -231,6 +234,8 @@ public static class GuiPreflightService
             issueLines.Count,
             Math.Clamp(currentConcurrency, 1, 16),
             recommendedConcurrency));
+
+        if (hasUncheckedVolumes) lines.Add(L.PreflightVolumeNotice);
 
         if (issueLines.Count > 0)
         {

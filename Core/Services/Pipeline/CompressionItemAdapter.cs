@@ -164,7 +164,8 @@ internal sealed class CompressionItemAdapter : IBatchItemAdapter<string>
             CompressionLevel = options.CompressionLevel,
             SolidArchive = options.SolidArchive,
             QuickOpen = options.QuickOpen,
-            TestArchive = options.TestArchive,
+            // 删除无法撤销，删除前由引擎校验归档。扩展模式另有逐成员往返验证。
+            TestArchive = options.TestArchive || options.DeleteSourceAfter,
             PreserveFullData = options.PreserveFullData,
             CommentFile = options.CommentFile,
             TempDirectory = string.IsNullOrWhiteSpace(options.TempDirectory)
@@ -279,39 +280,35 @@ internal sealed class CompressionItemAdapter : IBatchItemAdapter<string>
         CompressionOutputTransaction transaction, IReadOnlyList<string> originals,
         bool updating, CancellationToken cancellationToken)
     {
-        var workspace = item.Workspace = new CompressionUpdateWorkspace(item.OutputPath, message => Log(LogLevel.Warning, message),
+        using var workspace = new CompressionUpdateWorkspace(item.OutputPath, message => Log(LogLevel.Warning, message),
             item.Options.TempDirectory);
         item.Options.TempDirectory = workspace.TemporaryDirectory;
         Log(LogLevel.Debug, $"压缩任务私有目录：{item.OutputPath} -> {workspace.OutputPath}；更新：{updating}");
-        if (updating) await workspace.CopyInputsAsync(originals, cancellationToken).ConfigureAwait(false);
+        if (updating) await workspace.CopyExistingArchiveAsync(originals, cancellationToken).ConfigureAwait(false);
         // 更新会替换唯一旧归档，真实引擎必须完成完整性校验后才能发布。
         if (updating) item.Options.TestArchive = true;
-        var input = item.SourcePath;
         var engine = FullDataPolicy.Engine(_archiveEngine, item.Options);
-        CompressionSourceSnapshot? frozen = null;
+        SourceManifest? manifest = null;
         if (item.RequiresSourceProtection || item.Options.PreserveFullData)
         {
-            CompressionSourceSnapshot snapshot;
             try
             {
-                using var freezePhase = new PhaseMeasurement("compress.freeze", item.SourcePath, message => Log(LogLevel.Debug, message));
-                snapshot = await CompressionSourceSnapshot.CopyAsync(item.SourcePath,
-                    Path.Combine(Path.GetDirectoryName(workspace.OutputPath)!, "inputs"), cancellationToken, item.Options.PreserveFullData).ConfigureAwait(false);
+                using var phase = new PhaseMeasurement("compress.manifest", item.SourcePath, message => Log(LogLevel.Debug, message));
+                manifest = await SourceManifest.ReadAsync(item.SourcePath, cancellationToken, item.Options.PreserveFullData).ConfigureAwait(false);
+                Log(LogLevel.Debug, $"压缩直接读取来源：{item.SourcePath}，清单成员数：{manifest.Entries.Count}");
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException)
             {
-                Log(LogLevel.Warning, $"来源冻结失败，未归档且保留来源：{item.SourcePath}；{ex.Message}");
+                Log(LogLevel.Warning, $"读取来源清单失败，未归档且保留来源：{item.SourcePath}。{ex.Message}");
                 return new ArchiveResult { Success = false, ExitCode = -5, ErrorMessage = ex.Message };
             }
-            frozen = snapshot;
             if (item.RequiresSourceProtection)
-                item.PostProcessGuard = new CompressionPostProcessGuard(item.SourcePath, item.OutputPath,
-                    snapshot, message => Log(LogLevel.Warning, message), message => Log(LogLevel.Debug, message));
-            input = snapshot.Path;
+                item.PostProcessGuard = new CompressionPostProcessGuard(item.OutputPath, manifest,
+                    message => Log(LogLevel.Warning, message), message => Log(LogLevel.Debug, message));
         }
         ArchiveResult result;
         using (new PhaseMeasurement("compress.engine", item.SourcePath, message => Log(LogLevel.Debug, message)))
-            result = await engine.CompressAsync(input, workspace.OutputPath, item.Options, cancellationToken).ConfigureAwait(false);
+            result = await engine.CompressAsync(item.SourcePath, workspace.OutputPath, item.Options, cancellationToken).ConfigureAwait(false);
         cancellationToken.ThrowIfCancellationRequested();
         if (result.Success)
         {
@@ -321,7 +318,7 @@ internal sealed class CompressionItemAdapter : IBatchItemAdapter<string>
             {
                 using var proofPhase = new PhaseMeasurement("compress.proof", item.SourcePath, message => Log(LogLevel.Debug, message));
                 var complete = await ArchiveSourceVerification.MatchesAsync(engine, workspace.OutputPath,
-                    item.Options, frozen!,
+                    item.Options, manifest!,
                     Path.Combine(Path.GetDirectoryName(workspace.OutputPath)!, "verify"), cancellationToken,
                     message => Log(LogLevel.Warning, message)).ConfigureAwait(false);
                 if (!complete && item.Options.PreserveFullData)

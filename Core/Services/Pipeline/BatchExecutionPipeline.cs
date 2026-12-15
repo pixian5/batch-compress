@@ -96,7 +96,7 @@ public sealed class BatchExecutionPipeline<TInput>
             cancellationToken.ThrowIfCancellationRequested();
 
             // 预检：跳过或失败时适配器已自行更新计数并上报进度。
-            using var item = await _adapter.PrepareAsync(input, options, progressInfo, progressSink);
+            var item = await _adapter.PrepareAsync(input, options, progressInfo, progressSink);
             if (item == null)
             {
                 continue;
@@ -265,8 +265,6 @@ public sealed class BatchExecutionPipeline<TInput>
                         return;
                     }
 
-                    // 由条目统一释放冻结工作区，覆盖结果回调、统计异常、跳过后处理及取消。
-                    using var itemScope = item;
                     // GLM-5.3, 2026-11-04：批次 7——启动日志在锁外先写：
                     // 日志文件 I/O（FileLoggerService 自带线程安全）不占用 gate 锁，
                     // 缩短高并发下的临界区；消息内容不依赖共享进度对象。

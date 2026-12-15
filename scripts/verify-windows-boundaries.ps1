@@ -45,7 +45,7 @@ try {
 
     # GPT-6：真实工具只按修改时间更新；任何更新后处理都保留来源，并通过非零退出码解释。
     foreach ($format in @('7z', 'zip', 'rar')) {
-        # GPT-6：新建归档正常删除/移动必须仍可用，并确认冻结副本内容实际进入最终包。
+        # GPT-6：新建归档正常删除/移动必须仍可用，并确认原件内容实际进入最终包。
         foreach ($directorySource in @($false, $true)) {
             foreach ($postProcess in @('--delete-source', '--move-source')) {
                 $fixture = Join-Path $workspace ([guid]::NewGuid().ToString('N'))
@@ -53,11 +53,11 @@ try {
                 $source = Join-Path $fixture $(if ($directorySource) { 'item' } else { 'item.txt' })
                 if ($directorySource) { New-Item -ItemType Directory -Path $source | Out-Null }
                 $payload = if ($directorySource) { Join-Path $source 'contents.txt' } else { $source }
-                [IO.File]::WriteAllText($payload, 'frozen-source-payload')
+                [IO.File]::WriteAllText($payload, 'direct-source-payload')
                 $output = Join-Path $fixture 'archives'
                 $created = Invoke-Application @('compress', '--input', $source, '--output', $output, '--format', $format,
                     '--no-random-password', '--test', $postProcess, '--quiet')
-                Assert-Boundary ($created.Exit -eq 0 -and -not (Test-Path -LiteralPath $source)) "冻结归档后处理失败：$($created.Error)"
+                Assert-Boundary ($created.Exit -eq 0 -and -not (Test-Path -LiteralPath $source)) "直读归档后处理失败：$($created.Error)"
                 if ($postProcess -eq '--move-source') {
                     $moved = Join-Path (Join-Path $fixture '【已压缩】') (Split-Path -Leaf $source)
                     Assert-Boundary (Test-Path -LiteralPath $moved) '验证后的来源未移动到目标目录'
@@ -66,10 +66,10 @@ try {
                 $extracted = Join-Path $fixture 'extracted'
                 $extraction = Invoke-Application @('extract', '--input', $archive, '--output', $extracted, '--format', $format,
                     '--no-random-password', '--strict-extract', '--quiet')
-                Assert-Boundary ($extraction.Exit -eq 0) "冻结归档解压失败：$($extraction.Error)"
+                Assert-Boundary ($extraction.Exit -eq 0) "直读归档解压失败：$($extraction.Error)"
                 $decoded = Join-Path $extracted $(if ($directorySource) { 'item/contents.txt' } else { 'item.txt' })
-                Assert-Boundary ([IO.File]::ReadAllText($decoded) -eq 'frozen-source-payload') '冻结副本归档内容不一致'
-                Complete-Boundary "冻结来源归档后处理 格式=$format 目录=$directorySource 后处理=$postProcess"
+                Assert-Boundary ([IO.File]::ReadAllText($decoded) -eq 'direct-source-payload') '直接读取归档内容不一致'
+                Complete-Boundary "直接读取来源归档后处理 格式=$format 目录=$directorySource 后处理=$postProcess"
             }
         }
         foreach ($directorySource in @($false, $true)) {

@@ -12,20 +12,16 @@ namespace BatchCompress.Avalonia.Core.Services;
 // GPT-6：完整元数据和各备用流独立形成摘要，主数据相同不能代替完整数据证明。
 internal static class FullDataFingerprint
 {
-    internal static async Task<string> ReadAsync(string path, CancellationToken token, byte[]? frozenDescriptor = null)
+    internal static async Task<string> ReadAsync(string path, CancellationToken token)
     {
         using var digest = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-        // 仅解析已验证的扩展冻结标记时，用标记中的原始权限计算指纹。用户内容仍检查所有流。
-        var security = frozenDescriptor is null ? FullDataPolicy.Fingerprint(path) : WindowsFullMetadata.SecurityFingerprint(frozenDescriptor);
+        var security = FullDataPolicy.Fingerprint(path);
         Append(digest, Encoding.UTF8.GetBytes(security));
         if (OperatingSystem.IsWindows())
             foreach (var name in FileSafetyMetadata.AlternateStreams(path).Order(StringComparer.Ordinal))
             {
                 token.ThrowIfCancellationRequested();
-                if (frozenDescriptor is not null && name.Equals(WindowsArchiveSecurityMetadata.StreamName, StringComparison.OrdinalIgnoreCase))
-                    continue;
                 Append(digest, Encoding.UTF8.GetBytes(name));
-                // GPT-6：来源保护器可能已持有DELETE访问；读取校验允许该已持有访问，不申请写权限。
                 await using var stream = new FileStream(path + name, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
                 digest.AppendData(await SHA256.HashDataAsync(stream, token).ConfigureAwait(false));
             }

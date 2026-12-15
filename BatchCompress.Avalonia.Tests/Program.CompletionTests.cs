@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using BatchCompress.Avalonia.Core.Interfaces;
 using BatchCompress.Avalonia.Core.Models;
 using BatchCompress.Avalonia.Core.Services;
@@ -74,46 +73,6 @@ internal static partial class Program
             File.WriteAllText(Path.Combine(unknown, "keep"), "user");
             Assert((await service.ScanAsync(root)).Any(record => record.Workspace == unknown && !record.CanRestore), "未知目录只读展示");
             AssertEqual("user", File.ReadAllText(Path.Combine(unknown, "keep")));
-        }
-        finally { Directory.Delete(root, true); }
-    }
-
-    private static async Task TestLinuxProtectedFileLease()
-    {
-        if (!OperatingSystem.IsLinux()) throw new TestSkippedException("需已授权Linux服务器原生读租约环境");
-        var root = CreateBoundaryRoot();
-        try
-        {
-            var file = Path.Combine(root, "test.txt"); File.WriteAllText(file, "test");
-            using (var guard = ProtectedFile.Open(file, false, true)) { guard.Validate(); guard.Delete(); }
-            Assert(!File.Exists(file), "Linux受保护删除应移除已验证inode");
-            File.WriteAllText(file, "test");
-            using (var writer = new FileStream(file, FileMode.Open, FileAccess.Write, FileShare.ReadWrite))
-                AssertThrows<IOException>(() => ProtectedFile.Open(file, false, true));
-            var protectedReader = ProtectedFile.Open(file, false, false);
-            var executable = Environment.ProcessPath!;
-            var start = new ProcessStartInfo(executable) { UseShellExecute = false, CreateNoWindow = true };
-            if (Path.GetFileNameWithoutExtension(executable) == "dotnet") start.ArgumentList.Add(typeof(Program).Assembly.Location);
-            start.ArgumentList.Add("--exercise-linux-lease-writer"); start.ArgumentList.Add(file);
-            using var child = Process.Start(start)!;
-            try
-            {
-                var changed = false; var watch = Stopwatch.StartNew();
-                while (watch.Elapsed < TimeSpan.FromSeconds(10))
-                {
-                    try { protectedReader.Validate(); } catch (IOException) { changed = true; break; }
-                    await Task.Delay(20);
-                }
-                Assert(changed && !child.HasExited, "另一进程写打开应先触发租约破坏请求并阻塞");
-            }
-            finally
-            {
-                protectedReader.Dispose();
-                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-                try { await child.WaitForExitAsync(timeout.Token); }
-                catch { if (!child.HasExited) child.Kill(true); await child.WaitForExitAsync(); throw; }
-            }
-            AssertEqual("writer after lease", File.ReadAllText(file));
         }
         finally { Directory.Delete(root, true); }
     }

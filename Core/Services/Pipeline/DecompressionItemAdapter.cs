@@ -208,32 +208,24 @@ internal sealed class DecompressionItemAdapter : IBatchItemAdapter<FileEntry>
             using var transaction = new ExtractionOutputTransaction(
                 outputDirectory, message => Log(LogLevel.Warning, message), message => Log(LogLevel.Debug, message),
                 protectedInputs: _protectedInputs, preserveFullData: prepared.Options.PreserveFullData);
-            // GPT-6：需要移除归档时只读取冻结整组副本，来源变化不能影响已完成的提取证明。
-            var inputWorkspace = prepared.Workspace = _options.DeleteSourceAfter || _options.MoveSourceAfter || prepared.Options.PreserveFullData
-                ? new CompressionUpdateWorkspace(prepared.ArchivePath, message => Log(LogLevel.Warning, message)) : null;
-            var inputs = new List<(string Source, CompressionSourceSnapshot Snapshot)>();
-            var entryPath = prepared.ArchivePath;
-            if (inputWorkspace is not null)
+            // 直接从解析出的首卷解压。只有随后要移动或删除归档才收集整组摘要。
+            var inputs = new List<SourceManifest>();
+            if (_options.DeleteSourceAfter || _options.MoveSourceAfter)
             {
-                using var freezePhase = new PhaseMeasurement("extract.freeze", prepared.ArchivePath, message => Log(LogLevel.Debug, message));
+                using var phase = new PhaseMeasurement("extract.inputs", prepared.ArchivePath, message => Log(LogLevel.Debug, message));
                 foreach (var source in prepared.Resolved.FilesForPostProcessing)
-                {
-                    var snapshot = await CompressionSourceSnapshot.CopyAsync(source,
-                        Path.Combine(Path.GetDirectoryName(inputWorkspace.OutputPath)!, "inputs"), cancellationToken).ConfigureAwait(false);
-                    inputs.Add((source, snapshot));
-                    if (VolumeAwarePathComparer.Instance.Equals(source, prepared.ArchivePath)) entryPath = snapshot.Path;
-                }
+                    inputs.Add(await SourceManifest.ReadAsync(source, cancellationToken).ConfigureAwait(false));
             }
-            // GPT-6, 2026-12-12：引擎失败/取消只影响私有暂存目录，绝不扫描并清理共享输出。
+            Log(LogLevel.Debug, $"解压直接读取归档：{prepared.ArchivePath}，后处理卷数：{inputs.Count}");
             using (new PhaseMeasurement("extract.engine", prepared.ArchivePath, message => Log(LogLevel.Debug, message)))
-                result = await engine.ExtractAsync(entryPath, transaction.StagingDirectory, prepared.Options, cancellationToken);
+                result = await engine.ExtractAsync(prepared.ArchivePath, transaction.StagingDirectory, prepared.Options, cancellationToken);
             if (result.Success)
             {
                 ExtractionContentProof? proof = null;
                 string? preservation = null;
                 if (prepared.Options.PreserveFullData)
                     FullDataPolicy.EnsureNewTargets(transaction.StagingDirectory, outputDirectory);
-                if (inputWorkspace is not null)
+                if (inputs.Count > 0 && !prepared.Options.PreserveFullData)
                 {
                     using var proofPhase = new PhaseMeasurement("extract.manifest", prepared.ArchivePath, message => Log(LogLevel.Debug, message));
                     try { proof = await ExtractionContentProof.CaptureAsync(transaction.StagingDirectory, cancellationToken, prepared.Options.PreserveFullData).ConfigureAwait(false); }
@@ -242,7 +234,9 @@ internal sealed class DecompressionItemAdapter : IBatchItemAdapter<FileEntry>
                 }
                 using (new PhaseMeasurement("extract.publish", prepared.ArchivePath, message => Log(LogLevel.Debug, message)))
                     await transaction.CommitAsync(prepared.Options.ExistingFileMode, result.RenameConflictingExtractedFiles, cancellationToken);
-                if (proof is not null)
+                // 扩展模式提交时已生成同一份清单，复用它以免重复读取全部暂存文件。
+                proof ??= transaction.PublishedProof;
+                if (inputs.Count > 0 && proof is not null)
                     prepared.PostProcessGuard = new ExtractionPostProcessGuard(outputDirectory, proof,
                         relative => transaction.ResolvePublishedPath(relative), inputs, message => Log(LogLevel.Warning, message),
                         message => Log(LogLevel.Debug, message));
@@ -303,6 +297,6 @@ internal sealed class DecompressionItemAdapter : IBatchItemAdapter<FileEntry>
 
     public void OnExecutionFailed(PreparedBatchItem item)
     {
-        // 发布事务自行回滚，冻结工作区由条目统一释放。
+        // 发布事务自行回滚，原始归档由引擎只读访问。
     }
 }

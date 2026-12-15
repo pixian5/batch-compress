@@ -1,0 +1,101 @@
+using System;
+using System.IO;
+using System.Threading;
+
+namespace BatchCompress.Avalonia.Core.Services;
+
+// 每个工作区有独立的随机编号。只在创建、接管、回收租约文件时串行，任务本身仍可并发。
+// 输出事务锁会跨任务复用，不属于本类的管理范围。
+internal sealed class WorkspaceLease : IDisposable
+{
+    private const string Prefix = "workspace-";
+    private const string Suffix = ".json.lock";
+    private static readonly Mutex Gate = new(false, "BatchCompress.WorkspaceLease.v1");
+    private static int _swept;
+    private readonly string _registration;
+    private readonly FileStream _stream;
+
+    internal WorkspaceLease(string registration, bool create, CancellationToken token = default)
+    {
+        _registration = registration;
+        Enter(token);
+        try
+        {
+            if (!create && !File.Exists(registration))
+                throw new FileNotFoundException("工作区登记已被回收", registration);
+            // 新任务不得复用其他工作区留下的锁。恢复时兼容旧版没有租约的登记。
+            _stream = new FileStream(registration + ".lock", create ? FileMode.CreateNew : FileMode.OpenOrCreate,
+                FileAccess.ReadWrite, FileShare.None);
+        }
+        finally { Gate.ReleaseMutex(); }
+    }
+
+    public void Dispose()
+    {
+        _stream.Dispose();
+        // 重新独占打开当前路径，避免删除已由另一进程接管的同名租约。
+        TryReclaim(_registration + ".lock", CancellationToken.None);
+    }
+
+    internal static void SweepOnce(string registry, Action<string> log, CancellationToken token)
+    {
+        if (Interlocked.Exchange(ref _swept, 1) != 0) return;
+        try
+        {
+            var count = Sweep(registry, token);
+            if (count > 0) log($"已清理无登记且无活动持有者的空工作区租约：{count} 个。");
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            log($"空工作区租约扫描未完成，保留未确认文件：{ex.Message}");
+        }
+    }
+
+    internal static int Sweep(string registry, CancellationToken token)
+    {
+        var count = 0;
+        if (File.GetAttributes(registry).HasFlag(FileAttributes.ReparsePoint)) return count;
+        foreach (var path in Directory.EnumerateFiles(registry, Prefix + "*" + Suffix))
+        {
+            token.ThrowIfCancellationRequested();
+            if (TryReclaim(path, token)) count++;
+        }
+        return count;
+    }
+
+    private static bool TryReclaim(string path, CancellationToken token)
+    {
+        var name = Path.GetFileName(path);
+        if (name.Length != Prefix.Length + 32 + Suffix.Length ||
+            !name.StartsWith(Prefix, StringComparison.Ordinal) || !name.EndsWith(Suffix, StringComparison.Ordinal) ||
+            !Guid.TryParseExact(name.AsSpan(Prefix.Length, 32), "N", out _)) return false;
+        Enter(token);
+        try
+        {
+            // 独占打开期间复查登记。无权限或属性不可读均视作无法确认，不能用 File.Exists 猜测。
+            if ((File.GetAttributes(path) & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0) return false;
+            using var lease = new FileStream(path, FileMode.Open, FileAccess.ReadWrite,
+                OperatingSystem.IsWindows() ? FileShare.Delete : FileShare.None);
+            if (lease.Length != 0) return false;
+            try { File.GetAttributes(path[..^5]); return false; }
+            catch (FileNotFoundException) { }
+            File.Delete(path);
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return false; }
+        finally { Gate.ReleaseMutex(); }
+    }
+
+    private static void Enter(CancellationToken token)
+    {
+        try
+        {
+            do
+            {
+                token.ThrowIfCancellationRequested();
+            }
+            while (!Gate.WaitOne(100));
+        }
+        catch (AbandonedMutexException) { /* 上个进程退出，当前线程已持有互斥锁。 */ }
+    }
+}

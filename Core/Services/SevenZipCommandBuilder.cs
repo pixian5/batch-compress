@@ -84,7 +84,7 @@ public static class SevenZipCommandBuilder
 
         var arguments = new List<string> { "x", "-bsp1", "-sccUTF-8" };
         FullDataPolicy.Validate(options);
-        // 权限由扩展WIM内部原始描述恢复，避免7-Zip静默丢弃继承来源标志。
+        // 权限由扩展WIM的权限清单恢复，避免7-Zip静默丢弃继承来源标志。
         if (options.PreserveFullData) arguments.Add("-sns");
         arguments.Add(options.ExistingFileMode switch
         {

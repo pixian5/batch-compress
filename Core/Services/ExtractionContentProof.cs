@@ -16,7 +16,7 @@ internal sealed class ExtractionContentProof
     internal static async Task<ExtractionContentProof> CaptureAsync(string staging, CancellationToken token, bool full = false)
     {
         var proof = new ExtractionContentProof();
-        foreach (var path in CompressionSourceSnapshot.Enumerate(staging).Skip(1))
+        foreach (var path in FileTree.Enumerate(staging).Skip(1))
         {
             token.ThrowIfCancellationRequested();
             var attributes = File.GetAttributes(path);
@@ -35,11 +35,10 @@ internal sealed class ExtractionContentProof
         return proof;
     }
 
-    internal void Protect(string output, Func<string, string> finalPath, List<ProtectedFile> handles, CancellationToken token)
+    internal void Verify(string output, Func<string, string> finalPath, CancellationToken token)
     {
         if (_entries.Count == 0) throw new IOException(LocalizationService.Instance.Strings.SafetyOutputChanged);
         var root = Path.GetFullPath(output);
-        var directories = new HashSet<string>(VolumeAwarePathComparer.Instance);
         foreach (var entry in _entries)
         {
             token.ThrowIfCancellationRequested();
@@ -47,22 +46,18 @@ internal sealed class ExtractionContentProof
             if (!FileSystemPathIdentity.IsStrictDescendant(path, root, root) ||
                 !VolumeAwarePathComparer.Instance.Equals(path, FileSystemPathIdentity.ResolveBestEffort(path)))
                 throw new IOException(LocalizationService.Instance.Strings.SafetyOutputChanged + " " + path);
-            for (var parent = Path.GetDirectoryName(path); parent is not null &&
-                 FileSystemPathIdentity.IsSameOrDescendant(parent, root, root); parent = Path.GetDirectoryName(parent))
-            {
-                if (directories.Add(parent)) handles.Add(ProtectedFile.Open(parent, true, false));
-            }
             var attributes = File.GetAttributes(path);
             if (attributes.HasFlag(FileAttributes.ReparsePoint) || attributes.HasFlag(FileAttributes.Directory) != entry.Directory)
                 throw new IOException(LocalizationService.Instance.Strings.SafetyOutputChanged + " " + path);
-            var handle = ProtectedFile.Open(path, entry.Directory, false);
-            handles.Add(handle);
             if (entry.FullData is not null)
             {
                 entry.Metadata.Verify(path, true);
                 FullDataFingerprint.Verify(path, entry.FullData, token);
             }
-            if (!entry.Directory && Hash(handle.Stream!, token) != entry.Hash)
+            // 逐个读取发布文件，验证完成就在本次循环释放。
+            if (entry.Directory) continue;
+            using var stream = File.OpenRead(path);
+            if (Hash(stream, token) != entry.Hash)
                 throw new IOException(LocalizationService.Instance.Strings.SafetyOutputChanged + " " + path);
         }
     }

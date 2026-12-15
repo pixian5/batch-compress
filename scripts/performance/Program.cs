@@ -38,11 +38,10 @@ internal static class Program
                     for (long position = 0; position < size; position += buffer.Length)
                         file.Write(buffer, 0, (int)Math.Min(buffer.Length, size - position));
                 }
-                var copyRoot = Path.Combine(fixture, "freeze");
                 var clock = Stopwatch.StartNew();
-                await CompressionSourceSnapshot.CopyAsync(tree, copyRoot, CancellationToken.None);
-                var freezeMs = clock.Elapsed.TotalMilliseconds;
-                Directory.Delete(copyRoot, true);
+                var manifest = await SourceManifest.ReadAsync(tree, CancellationToken.None);
+                var manifestMs = clock.Elapsed.TotalMilliseconds;
+                if (manifest.Entries.Count != count + 1) throw new IOException("读取输入清单不完整");
                 var options = new BatchOperationOptions
                 {
                     OutputPath = Path.Combine(fixture, "archives"), Extension = "7z", DeleteSourceAfter = true,
@@ -84,7 +83,7 @@ internal static class Program
                     Label = args.FirstOrDefault(value => !value.StartsWith("--", StringComparison.Ordinal)) ?? "sample",
                     Runtime = RuntimeInformation.FrameworkDescription, OperatingSystem = RuntimeInformation.OSDescription,
                     Sample = sample, Repeat = repeat,
-                    Files = count, Bytes = count * size, FreezeMs = freezeMs,
+                    Files = count, Bytes = count * size, ManifestMs = manifestMs,
                     CompressDeleteMs = compressMs, ExtractDeleteMs = extractMs,
                     Phases = logs.Where(line => line.Contains("PHASE", StringComparison.Ordinal)).ToArray()
                 }));

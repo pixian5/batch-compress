@@ -31,6 +31,7 @@ internal sealed class ExtractionOutputTransaction : IDisposable
     private readonly Dictionary<string, string> _publishedNames = new(StringComparer.Ordinal);
 
     public string StagingDirectory { get; }
+    internal ExtractionContentProof? PublishedProof { get; private set; }
     internal string ResolvePublishedPath(string relative) => _publishedNames.TryGetValue(relative, out var target)
         ? target : Path.Combine(_outputDirectory, relative);
 
@@ -125,12 +126,8 @@ internal sealed class ExtractionOutputTransaction : IDisposable
             EnsureDirectory(_outputDirectory);
             MergeDirectory(StagingDirectory, _outputDirectory, mode, renameConflicts, cancellationToken);
             // 发布后的数据、流及权限须与暂存证明一致；不一致仍可回滚本事务。
-            if (fullProof is not null)
-            {
-                var handles = new List<ProtectedFile>();
-                try { fullProof.Protect(_outputDirectory, ResolvePublishedPath, handles, cancellationToken); }
-                finally { foreach (var handle in handles) handle.Dispose(); }
-            }
+            fullProof?.Verify(_outputDirectory, ResolvePublishedPath, cancellationToken);
+            PublishedProof = fullProof;
             cancellationToken.ThrowIfCancellationRequested();
             journal.MarkCommitted();
             finished = true;
@@ -152,7 +149,6 @@ internal sealed class ExtractionOutputTransaction : IDisposable
         }
         finally
         {
-            foreach (var replacement in _replacements) replacement.ReadOnlyDirectory?.Dispose();
             _journal = null;
             journal.Dispose();
             if (finished || registration is null) CleanupWorkspace(_workspaceDirectory, _warn, registration);
@@ -231,11 +227,13 @@ internal sealed class ExtractionOutputTransaction : IDisposable
         var replacement = new Replacement(source, target,
             targetExists ? Path.Combine(_workspaceDirectory, $"backup-{_replacements.Count}") : null);
         _replacements.Add(replacement);
-        if (_preserveFullData && OperatingSystem.IsLinux() && !targetExists && Directory.Exists(source) &&
-            !File.GetUnixFileMode(source).HasFlag(UnixFileMode.UserWrite))
-            replacement.ReadOnlyDirectory = new LinuxProtectedFile(source, directory: true, delete: false);
+        // 仅在本次移动期间打开只读目录，回滚可根据日志中的目录身份重新打开。
+        using var directory = _preserveFullData && OperatingSystem.IsLinux() && !targetExists && Directory.Exists(source) &&
+            !File.GetUnixFileMode(source).HasFlag(UnixFileMode.UserWrite)
+            ? new LinuxStagedDirectory(source) : null;
+        replacement.ReadOnlyDirectory = directory?.StagedIdentity;
         _journal!.Append(new ExtractionRecoveryJournal.Entry("move", target, source, replacement.BackupPath,
-            replacement.ReadOnlyDirectory?.StagedIdentity));
+            replacement.ReadOnlyDirectory));
         if (replacement.BackupPath is not null)
         {
             MoveEntry(target, replacement.BackupPath);
@@ -247,9 +245,8 @@ internal sealed class ExtractionOutputTransaction : IDisposable
             MoveEntry(source, target);
             replacement.OutputMoved = true;
         }
-        if (replacement.ReadOnlyDirectory is { } directory)
+        if (directory is not null)
         {
-            // 留下原目录句柄直到事务结束，取消回滚时只对同一个目录短暂恢复写入权。
             directory.WithWritableStagedDirectory(source, _ => Publish());
             _trace?.Invoke("只读暂存目录已移动并还原权限：" + target);
         }
@@ -348,14 +345,14 @@ internal sealed class ExtractionOutputTransaction : IDisposable
     }
 
     private static void ReverseMove(string source, string target, string? backup,
-        LinuxProtectedFile.DirectoryIdentity? readOnlyDirectory)
+        LinuxStagedDirectory.DirectoryIdentity? readOnlyDirectory)
     {
         var sourceExists = TryGetAttributes(source, out _);
         if (readOnlyDirectory is not null)
         {
             // 进程退出后原句柄已丢失。先确认仍是已登记的目录，再将其移回私有暂存区。
             if (sourceExists || !TryGetAttributes(target, out _)) return;
-            using var directory = new LinuxProtectedFile(target, directory: true, delete: false);
+            using var directory = new LinuxStagedDirectory(target);
             var current = directory.StagedIdentity;
             var writable = readOnlyDirectory with { Mode = (ushort)(readOnlyDirectory.Mode | (int)UnixFileMode.UserWrite) };
             if (current != readOnlyDirectory && current != writable)
@@ -389,10 +386,9 @@ internal sealed class ExtractionOutputTransaction : IDisposable
             {
                 if (replacement.OutputMoved)
                 {
-                    void Undo() => MoveEntry(replacement.TargetPath, replacement.SourcePath);
-                    if (replacement.ReadOnlyDirectory is { } directory)
-                        directory.WithWritableStagedDirectory(replacement.TargetPath, _ => Undo());
-                    else Undo();
+                    if (replacement.ReadOnlyDirectory is { } identity)
+                        ReverseMove(replacement.SourcePath, replacement.TargetPath, null, identity);
+                    else MoveEntry(replacement.TargetPath, replacement.SourcePath);
                 }
                 if (replacement.BackupMoved)
                 {
@@ -487,7 +483,7 @@ internal sealed class ExtractionOutputTransaction : IDisposable
         try
         {
             // 解压失败或目标冲突时，私有暂存树可能仍含只读目录。清理不能跟随链接。
-            if (OperatingSystem.IsLinux()) CompressionSourceSnapshot.DeleteTree(retired);
+            if (OperatingSystem.IsLinux()) FileTree.DeleteTree(retired);
             else if (Directory.Exists(retired)) Directory.Delete(retired, recursive: true);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
@@ -502,7 +498,7 @@ internal sealed class ExtractionOutputTransaction : IDisposable
         public string TargetPath { get; } = targetPath;
         public string? BackupPath { get; } = backupPath;
         public bool BackupMoved { get; set; }
-        public LinuxProtectedFile? ReadOnlyDirectory { get; set; }
+        public LinuxStagedDirectory.DirectoryIdentity? ReadOnlyDirectory { get; set; }
         public bool OutputMoved { get; set; }
     }
 }

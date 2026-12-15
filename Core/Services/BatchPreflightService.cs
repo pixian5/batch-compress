@@ -50,7 +50,11 @@ public sealed record DecompressionPathInspection(
     DecompressionPathStatus Status,
     ArchiveVolumeResolveResult? Resolved,
     string? ArchivePath,
-    string? ErrorMessage);
+    string? ErrorMessage)
+{
+    // 仅剩 .001 或 part1 时也属于分卷。连续编号不能证明末卷存在或内容可读。
+    public bool HasUncheckedVolumeContents => Status == DecompressionPathStatus.Valid && Resolved is { IsMultiVolume: true };
+}
 
 /// <summary>
 /// 压缩批次执行前统一检查输出目标，避免同名覆盖、输出递归进入来源和覆盖来源文件。

@@ -36,15 +36,6 @@ internal sealed record LinuxFullMetadata(uint User, uint Group, ushort Mode, IRe
     }
     internal string Fingerprint() => $"{User}:{Group}:{Mode}:" + string.Join(";", Attributes.OrderBy(pair => pair.Key, StringComparer.Ordinal)
         .Select(pair => Convert.ToBase64String(Encoding.UTF8.GetBytes(pair.Key)) + "=" + Convert.ToBase64String(pair.Value)));
-    internal void Apply(string path)
-    {
-        // 这里只接收新建的私有副本。只读模式和访问 ACL 都可能撤销写权限，先复制用户属性。
-        if (Chown(path, User, Group) != 0) throw Error(path, "设置所有者");
-        foreach (var pair in Attributes.OrderBy(pair => pair.Key == "system.posix_acl_access"))
-            if (Set(path, pair.Key, pair.Value, (nuint)pair.Value.Length, 0) != 0) throw Error(path, "写入属性 " + pair.Key);
-        if (Chmod(path, Mode) != 0) throw Error(path, "还原权限");
-        if (Read(path).Fingerprint() != Fingerprint()) throw new IOException("Linux完整元数据复制校验失败：" + path);
-    }
     internal static int VerifyExtractedAttributes(string path, bool directory, Dictionary<string, byte[]> expected)
     {
         var before = Read(path);
@@ -52,7 +43,7 @@ internal sealed record LinuxFullMetadata(uint User, uint Group, ushort Mode, IRe
             !before.Attributes.ContainsKey(pair.Key)).ToArray();
         if (missing.Length > 0)
         {
-            using var staged = new LinuxProtectedFile(path, directory: true, delete: false);
+            using var staged = new LinuxStagedDirectory(path);
             staged.WithWritableStagedDirectory(path, handle =>
             {
                 foreach (var (name, value) in missing)
@@ -92,6 +83,4 @@ internal sealed record LinuxFullMetadata(uint User, uint Group, ushort Mode, IRe
     [DllImport("libc", EntryPoint = "getxattr", SetLastError = true)] private static extern nint Get(string path, string name, byte[]? value, nuint length);
     [DllImport("libc", EntryPoint = "setxattr", SetLastError = true)] private static extern int Set(string path, string name, byte[] value, nuint length, int flags);
     [DllImport("libc", EntryPoint = "fsetxattr", SetLastError = true)] private static extern int SetOnHandle(SafeFileHandle fd, string name, byte[] value, nuint length, int flags);
-    [DllImport("libc", EntryPoint = "chown", SetLastError = true)] private static extern int Chown(string path, uint user, uint group);
-    [DllImport("libc", EntryPoint = "chmod", SetLastError = true)] private static extern int Chmod(string path, uint mode);
 }

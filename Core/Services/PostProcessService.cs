@@ -47,7 +47,7 @@ public sealed record PostProcessRequest(
     PostProcessItemKind ItemKind,
     bool PreflightWholeGroup)
 {
-    // GPT-6：压缩的来源/产物验证和安全暂存由专用保护器执行，禁止先验证再裸删原路径。
+    // GPT-6：压缩和解压各自先核对来源和发布结果，再按清单执行后处理。
     internal IPostProcessGuard? Guard { get; init; }
 }
 

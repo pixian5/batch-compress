@@ -65,7 +65,7 @@ try {
             }
         }
     }
-    # GPT-6：真实NTFS备用数据流不得被普通文件冻结副本静默遗漏后再删除来源。
+    # GPT-6：普通模式发现来源带有备用数据流时，必须保留来源。
     $fixture = Join-Path $workspace 'streams'
     New-Item -ItemType Directory -Path $fixture | Out-Null
     foreach ($move in @($false,$true)) {

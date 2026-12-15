@@ -99,7 +99,7 @@ def main():
             invoke("compress", "--input", target, "--output", packages, *options, "--test")
             packed = packages / (target.name + ".tar")
             check(packed.is_file() and all(metadata(target / rel) == value for rel, value in readonly.items()),
-                  "只读文件与目录冻结保留原件权限和属性")
+                  "只读文件与目录归档后保留原件权限和属性")
             result = root / "readonly-restore"
             invoke("extract", "--input", packed, "--output", result, *options, "--strict-extract", "--delete-source")
             check(not packed.exists() and (result / target.name / "item.txt").read_bytes() == b"main-content",

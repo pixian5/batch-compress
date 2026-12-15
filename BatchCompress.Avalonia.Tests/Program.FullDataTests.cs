@@ -96,7 +96,7 @@ internal static partial class Program
             {
                 AssertEqual("alternate stream", File.ReadAllText(restored + ":user-stream"));
                 AssertEqual("directory alternate stream", File.ReadAllText(Path.Combine(output, "tree", "empty") + ":directory-stream"));
-                Assert(CompressionSourceSnapshot.Enumerate(Path.Combine(output, "tree")).All(path =>
+                Assert(FileTree.Enumerate(Path.Combine(output, "tree")).All(path =>
                     !FileSafetyMetadata.AlternateStreams(path).Contains(WindowsArchiveSecurityMetadata.StreamName)),
                     "恢复输出不得残留内部权限流");
             }
@@ -142,7 +142,7 @@ internal static partial class Program
             var archives = Path.Combine(root, "archives");
             await service.BatchCompressAsync([source], new() { OutputPath = archives, Extension = "tar",
                 PreserveFullData = true, TestArchive = true }, new SnapshotProgress(progress), CancellationToken.None);
-            Assert(progress.Last().SuccessCount == 1, "只读来源冻结及验证失败：" + progress.Last().Message);
+            Assert(progress.Last().SuccessCount == 1, "只读来源压缩及验证失败：" + progress.Last().Message);
             Check(root);
             var archive = Path.Combine(archives, "只读目录.tar");
             var output = Directory.CreateDirectory(Path.Combine(root, "out")).FullName;
@@ -170,7 +170,7 @@ internal static partial class Program
             Assert(mismatch, "必须拦截用户属性等长改写");
             Check(root);
         }
-        finally { CompressionSourceSnapshot.DeleteTree(root); }
+        finally { FileTree.DeleteTree(root); }
     }
 
     private static async Task TestLinuxReadonlyRollback()
@@ -204,7 +204,7 @@ internal static partial class Program
             var original = Directory.CreateDirectory(Path.Combine(staging, "dir")).FullName;
             File.SetUnixFileMode(original, mode);
             using (var journal = new ExtractionRecoveryJournal(workspace, output))
-            using (var directory = new LinuxProtectedFile(original, true, false))
+            using (var directory = new LinuxStagedDirectory(original))
             {
                 journal.Append(new("move", target, original, ReadOnlyDirectory: directory.StagedIdentity));
                 ExtractionRecoveryJournal.Register(registry, workspace, output);
@@ -226,10 +226,10 @@ internal static partial class Program
             Assert(!Directory.Exists(target) && !Directory.Exists(workspace) && !Directory.EnumerateFileSystemEntries(registry).Any(),
                 "恢复后应回收已确认身份的只读暂存目录");
         }
-        finally { CompressionSourceSnapshot.DeleteTree(root); }
+        finally { FileTree.DeleteTree(root); }
     }
 
-    private static async Task TestFullDataFormatAndCopyDigest()
+    private static async Task TestFullDataFormatAndManifest()
     {
         var format = OperatingSystem.IsWindows() ? "wim" : "tar";
         var parsed = CommandLineHandler.ParseArguments(["compress", "--input", "example", "--output", "out",
@@ -247,13 +247,14 @@ internal static partial class Program
             var file = Path.Combine(root, "source.bin");
             var bytes = Enumerable.Range(0, 100000).Select(index => (byte)(index * 73)).ToArray();
             File.WriteAllBytes(file, bytes);
-            var snapshot = await CompressionSourceSnapshot.CopyAsync(file, Path.Combine(root, "copy"), CancellationToken.None);
-            AssertEqual(Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes)), snapshot.Entries.Single().Hash);
-            Assert(File.ReadAllBytes(snapshot.Path).SequenceEqual(bytes), "单次读取复制和摘要均应正确");
+            var manifest = await SourceManifest.ReadAsync(file, CancellationToken.None);
+            AssertEqual(Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes)), manifest.Entries.Single().Hash);
+            AssertEqual(file, manifest.Root);
+            AssertEqual(1, Directory.GetFileSystemEntries(root).Length);
             if (OperatingSystem.IsWindows())
             {
                 File.WriteAllText(file + WindowsArchiveSecurityMetadata.StreamName, "user data");
-                await AssertThrowsAsync<IOException>(CompressionSourceSnapshot.CopyAsync(file, Path.Combine(root, "reserved"), CancellationToken.None, true));
+                await AssertThrowsAsync<IOException>(SourceManifest.ReadAsync(file, CancellationToken.None, true));
                 AssertEqual("user data", File.ReadAllText(file + WindowsArchiveSecurityMetadata.StreamName));
                 var staging = Path.Combine(root, "marker-staging"); Directory.CreateDirectory(staging);
                 var staged = Path.Combine(staging, "item.txt"); File.WriteAllText(staged, "kept");
@@ -363,7 +364,7 @@ internal static partial class Program
                 Assert(rejected, "提取前须拒绝危险TAR成员：" + kind);
             }
             using var cancelled = new CancellationTokenSource(); cancelled.Cancel();
-            try { await CompressionSourceSnapshot.CopyAsync(output, Path.Combine(root, "cancelled"), cancelled.Token, true); throw new Exception("取消冻结应中止"); }
+            try { await SourceManifest.ReadAsync(output, cancelled.Token, true); throw new Exception("取消清单读取应中止"); }
             catch (OperationCanceledException) { }
             Assert(File.Exists(Path.Combine(output, "same.txt")), "取消后保留来源");
         }

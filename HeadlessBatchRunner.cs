@@ -396,9 +396,13 @@ public class HeadlessBatchRunner
         {
             // Gemini 4 Hydrogen, 2026-11-27：批次 47——解压 --dry-run 同样校验缺卷、重复分卷编号与大小写歧义，与压缩试运行及 GUI 预检保持一致。
             var extractIssues = new List<string>();
+            var hasUncheckedVolumes = false;
             foreach (var path in paths)
             {
                 var inspection = BatchPreflightService.InspectDecompressionPath(path);
+                if (inspection.HasUncheckedVolumeContents && inspection.ArchivePath is { } first &&
+                    !(_options.SkipProcessed && Path.GetFileName(first).Contains("【已解压】", StringComparison.Ordinal)))
+                    hasUncheckedVolumes = true;
                 if (inspection.Status != DecompressionPathStatus.Valid &&
                     inspection.Status != DecompressionPathStatus.Missing)
                 {
@@ -415,6 +419,9 @@ public class HeadlessBatchRunner
             {
                 return 2;
             }
+
+            // 使用既有输出路由，在结构化模式下写入标准错误，静默模式不输出提示。
+            if (hasUncheckedVolumes) WriteLine(L.PreflightVolumeNotice);
         }
 
         WriteLine($"DRY-RUN mode={(_options.Compress ? "compress" : "extract")} format={_options.Extension}");

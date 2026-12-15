@@ -496,7 +496,8 @@ public class LanguageStrings : INotifyPropertyChanged
     public string PreflightPreview { get; set; } = "预检";
     public string TooltipPreflightPreview { get; set; } = "仅检查待处理来源、输出冲突与选项兼容性，不创建目录或写入任何文件";
     public string PreflightTitle { get; set; } = "预检结果";
-    public string PreflightPassedHeader { get; set; } = "[预检通过] 可安全执行（未创建输出目录，未修改文件）";
+    public string PreflightPassedHeader { get; set; } = "[预检通过] 未发现阻断项（未创建输出目录，未修改文件）";
+    public string PreflightVolumeNotice { get; set; } = "可见分卷编号连续。预检尚未确认末卷是否存在，也未校验分卷内容。";
     public string PreflightBlockedHeader { get; set; } = "[预检发现问题] 请先处理以下拦截项或冲突再执行";
     public string PreflightNoItemsHeader { get; set; } = "[预检提示] 当前列表没有可执行条目";
     public string PreflightSummaryStats { get; set; } = "就绪={0}，跳过={1}，缺失={2}，阻断/异常={3}（当前并发={4}，硬件推荐={5}）";

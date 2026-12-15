@@ -233,6 +233,6 @@ internal sealed class ExtractionRecoveryJournal : IDisposable
 
     private sealed record Registration(string Workspace, string Output);
     internal sealed record Entry(string Kind, string? Target = null, string? Source = null, string? Backup = null,
-        LinuxProtectedFile.DirectoryIdentity? ReadOnlyDirectory = null);
+        LinuxStagedDirectory.DirectoryIdentity? ReadOnlyDirectory = null);
     internal sealed record Pending(string Workspace, string Output, string Reference, IReadOnlyList<Entry> Entries, bool Committed);
 }

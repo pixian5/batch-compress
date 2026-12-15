@@ -12,7 +12,7 @@ namespace BatchCompress.Avalonia.Core.Services;
 internal static class ArchiveSourceVerification
 {
     internal static async Task<bool> MatchesAsync(IArchiveEngine engine, string output, ArchiveOptions options,
-        CompressionSourceSnapshot snapshot, string verificationDirectory, CancellationToken token, Action<string>? trace = null)
+        SourceManifest manifest, string verificationDirectory, CancellationToken token, Action<string>? trace = null)
     {
         bool Fail(string detail) { trace?.Invoke("归档内容证明失败：" + detail); return false; }
         try
@@ -29,8 +29,8 @@ internal static class ArchiveSourceVerification
                 ExistingFileMode = ExistingFileMode.Overwrite, StrictExtract = true, PreserveFullData = options.PreserveFullData
             }, token).ConfigureAwait(false);
             if (!result.Success || result.HasWarnings) return Fail("解包未通过：" + result.ErrorMessage + " " + result.StandardError);
-            var root = Path.Combine(verificationDirectory, Path.GetFileName(snapshot.Path));
-            foreach (var entry in snapshot.Entries)
+            var root = Path.Combine(verificationDirectory, Path.GetFileName(manifest.Root));
+            foreach (var entry in manifest.Entries)
             {
                 token.ThrowIfCancellationRequested();
                 var target = string.IsNullOrEmpty(entry.RelativePath) ? root : Path.Combine(root, entry.RelativePath);
@@ -46,8 +46,7 @@ internal static class ArchiveSourceVerification
                     if (actualFullData != entry.FullData)
                     {
                         // 测试版记录原生权限差异，定位引擎或目录继承造成的数据证明失败。
-                        var frozenPath = string.IsNullOrEmpty(entry.RelativePath) ? snapshot.Path : Path.Combine(snapshot.Path, entry.RelativePath);
-                        trace?.Invoke($"扩展数据证明差异：成员={entry.RelativePath}；预期摘要={entry.FullData}；实际摘要={actualFullData}；冻结权限={FullDataPolicy.Fingerprint(frozenPath)}；提取权限={FullDataPolicy.Fingerprint(target)}");
+                        trace?.Invoke($"扩展数据证明差异：成员={entry.RelativePath}；预期摘要={entry.FullData}；实际摘要={actualFullData}；来源权限={FullDataPolicy.Fingerprint(manifest.Resolve(entry))}；提取权限={FullDataPolicy.Fingerprint(target)}");
                         return Fail("完整元数据或备用流不同：" + entry.RelativePath);
                     }
                     entry.Metadata.Verify(target, true);

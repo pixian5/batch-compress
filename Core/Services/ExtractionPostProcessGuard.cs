@@ -1,138 +1,78 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
-using System.Linq;
 using System.Threading;
 using BatchCompress.Avalonia.Localization;
 
 namespace BatchCompress.Avalonia.Core.Services;
 
-// GPT-6：先保护最终提取结果、隔离并验证整组输入，再执行删除或移动；失败时归还整组来源。
+// 先检查整组分卷和最终输出，随后逐卷操作。移动失败时尝试回移原件。
 internal sealed class ExtractionPostProcessGuard(string output, ExtractionContentProof proof,
-    Func<string, string> finalPath, IReadOnlyList<(string Source, CompressionSourceSnapshot Snapshot)> inputs,
+    Func<string, string> finalPath, IReadOnlyList<SourceManifest> inputs,
     Action<string> warn, Action<string>? trace = null) : IPostProcessGuard
 {
     public IReadOnlyList<string> Apply(PostProcessRequest request, CancellationToken token)
     {
-        var outputs = new List<ProtectedFile>();
-        using var phase = new PhaseMeasurement("extract.postprocess", output, warn);
-        var sources = new List<(Quarantine Item, ProtectedFile Handle, CompressionSourceEntry Entry)>();
-        var isolated = new List<Quarantine>();
-        Guid? volumeGroup = inputs.Count > 1 ? Guid.NewGuid() : null;
+        using var phase = new PhaseMeasurement("extract.postprocess", output, trace ?? warn);
+        var moved = new Stack<(string Source, string Target)>();
+        string? current = null;
+        string Target(string path) => Path.Combine(Path.GetDirectoryName(path)!, request.ProcessedFolderName, Path.GetFileName(path));
         try
         {
-            token.ThrowIfCancellationRequested();
-            if (request.Mode == PostProcessMode.Move && inputs.Select(input => MoveTarget(input.Source, request))
-                .FirstOrDefault(path => File.Exists(path) || Directory.Exists(path)) is { } conflicting)
-                throw new IOException(string.Format(LocalizationService.Instance.Strings.PostProcessArchiveTargetExists, conflicting));
-            proof.Protect(output, finalPath, outputs, token);
             foreach (var input in inputs)
             {
                 token.ThrowIfCancellationRequested();
-                var entry = input.Snapshot.Entries.Single();
-                var item = new Quarantine(inputs[0].Source, input.Source, input.Snapshot, volumeGroup, warn);
-                isolated.Add(item);
-                var handle = ProtectedFile.Open(item.Path, false, request.Mode == PostProcessMode.Delete);
-                sources.Add((item, handle, entry));
-                entry.Metadata.Verify(item.Path);
-                if (ExtractionContentProof.Hash(handle.Stream!, token) != entry.Hash)
-                    throw new IOException(LocalizationService.Instance.Strings.SafetySourceChanged + " " + input.Source);
+                if (request.Mode == PostProcessMode.Move && (File.Exists(Target(input.Root)) || Directory.Exists(Target(input.Root))))
+                    return [string.Format(LocalizationService.Instance.Strings.PostProcessArchiveTargetExists, Target(input.Root))];
             }
-            foreach (var handle in outputs.Concat(sources.Select(item => item.Handle))) handle.Validate();
-            // 整组验证后逐卷提交；取消或失败时 finally 按冻结副本归还已处理的卷。
-            token.ThrowIfCancellationRequested();
-            foreach (var source in sources)
+            proof.Verify(output, finalPath, token);
+            foreach (var input in inputs) input.Verify(token);
+            trace?.Invoke($"解压结果和分卷核对完成：{output}，卷数：{inputs.Count}，操作：{request.Mode}");
+            foreach (var input in inputs)
             {
+                current = input.Root;
                 token.ThrowIfCancellationRequested();
-                foreach (var handle in outputs) handle.Validate();
-                source.Handle.Validate();
-                source.Entry.Metadata.Verify(source.Item.Path);
                 if (request.Mode == PostProcessMode.Move)
                 {
-                    var target = MoveTarget(source.Item.Source, request);
+                    var target = Target(current);
                     Directory.CreateDirectory(Path.GetDirectoryName(target)!);
                     token.ThrowIfCancellationRequested();
-                    source.Handle.Dispose();
-                    File.Move(source.Item.Path, target);
-                    source.Item.MovedTarget = target;
-                    trace?.Invoke($"解压来源卷已移动：{source.Item.Source} -> {target}");
+                    File.Move(current, target);
+                    moved.Push((current, target));
+                    trace?.Invoke($"解压来源卷已移动：{current} -> {target}");
                 }
-                else
+                else if (request.Mode == PostProcessMode.Delete)
                 {
-                    trace?.Invoke($"解压来源卷删除开始：{source.Item.Source}");
-                    token.ThrowIfCancellationRequested();
-                    source.Handle.Delete();
-                    source.Item.Deleted = true;
-                    source.Handle.Dispose();
-                    trace?.Invoke($"解压来源卷删除完成：{source.Item.Source}");
+                    File.Delete(current);
+                    trace?.Invoke($"解压来源卷删除完成：{current}");
                 }
             }
-            token.ThrowIfCancellationRequested();
-            foreach (var handle in outputs) handle.Validate();
-            if (volumeGroup is { } group) CompressionWorkspaceRegistration.CommitVolumeGroup(inputs[0].Snapshot.Path, group);
-            foreach (var item in isolated) item.Finished = true;
-            warn($"解压后处理已验证输入组与最终输出：{output}；归档数：{inputs.Count}");
             return [];
         }
-        catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
         catch (Exception ex)
         {
-            warn($"解压后处理保留来源：{ex.Message}");
-            return [string.Format(LocalizationService.Instance.Strings.PostProcessVerificationFailed, ex.Message)];
-        }
-        finally
-        {
-            foreach (var source in sources) source.Handle.Dispose();
-            foreach (var handle in outputs) handle.Dispose();
-            foreach (var item in isolated.AsEnumerable().Reverse()) item.Dispose();
-        }
-    }
-
-    private static string MoveTarget(string source, PostProcessRequest request) =>
-        System.IO.Path.Combine(System.IO.Path.GetDirectoryName(source)!, request.ProcessedFolderName, System.IO.Path.GetFileName(source));
-
-    private sealed class Quarantine : IDisposable
-    {
-        private readonly string _directory;
-        private readonly CompressionWorkspaceRegistration _registration;
-        private readonly Action<string> _warn;
-        private bool _isolated;
-        internal string Source { get; }
-        internal string Path { get; }
-        internal bool Finished;
-        internal bool Deleted;
-        internal string? MovedTarget;
-        internal Quarantine(string archive, string source, CompressionSourceSnapshot snapshot, Guid? group, Action<string> warn)
-        {
-            Source = source; _warn = warn;
-            _directory = System.IO.Path.Combine(System.IO.Path.GetDirectoryName(source)!, ".batchcompress-source-" + Guid.NewGuid().ToString("N"));
-            Path = System.IO.Path.Combine(_directory, System.IO.Path.GetFileName(source));
-            _registration = new CompressionWorkspaceRegistration(archive, _directory, originalSource: source,
-                recoverySnapshot: snapshot, volumeGroup: group);
-            try { ApplicationDataDirectory.CreatePrivate(_directory); File.Move(source, Path); _isolated = true; }
-            catch { Dispose(); throw; }
-        }
-        public void Dispose()
-        {
-            try
+            var errors = new List<string>();
+            while (moved.TryPop(out var pair))
             {
-                if (!Finished && _isolated)
+                try { File.Move(pair.Target, pair.Source); }
+                catch (Exception rollback) when (rollback is IOException or UnauthorizedAccessException)
                 {
-                    // 未提交的卷归还原件。已移动的卷仅当仍与原始清单一致时才移回。
-                    if (!Deleted && MovedTarget is null && SourceRecovery.Exists(Path)) File.Move(Path, Source);
-                    else if (MovedTarget is not null &&
-                        SourceRecovery.CanReturnOriginal(MovedTarget, _registration.Record, _warn, CancellationToken.None))
-                        File.Move(MovedTarget, Source);
-                    else SourceRecovery.Restore(_registration.Record, _warn, CancellationToken.None);
+                    errors.Add(string.Format(LocalizationService.Instance.Strings.PostProcessMoveFailed,
+                        request.ItemLabel, pair.Target, pair.Source, rollback.Message));
                 }
-                if (Directory.Exists(_directory)) Directory.Delete(_directory, false);
             }
-            catch (Exception ex)
+            // 正常取消只传播取消信号，回移本身失败时仍需记录真实错误。
+            if (ex is OperationCanceledException && token.IsCancellationRequested)
             {
-                _registration.Preserve();
-                _warn($"来源归还待重试：{Path}；{ex.Message}");
+                foreach (var error in errors) warn(error);
+                throw;
             }
-            finally { _registration.Dispose(); }
+            var strings = LocalizationService.Instance.Strings;
+            errors.Insert(0, current is null
+                ? string.Format(strings.PostProcessVerificationFailed, ex.Message)
+                : string.Format(strings.PostProcessHandleArchiveFailed, current, ex.Message));
+            foreach (var error in errors) warn(error);
+            return errors;
         }
     }
 }
