@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
@@ -61,8 +62,15 @@ internal sealed class PosixTarArchiveEngine : IArchiveEngine
     }
     public async Task<ArchiveResult> ExtractAsync(string input, string output, ArchiveOptions options, CancellationToken token = default)
     {
-        await ValidateMembersAsync(input, output, token).ConfigureAwait(false);
-        return await Run(["--acls", "--xattrs", "--xattrs-include=*", "--numeric-owner", "--same-owner", "-xpf", input, "-C", output], options, token).ConfigureAwait(false);
+        var metadata = new List<PaxTarMemberValidator.MetadataHeader>();
+        await PaxTarMemberValidator.ValidateAsync(input, output, token, metadata).ConfigureAwait(false);
+        // GNU tar 同时保存专用访问 ACL 和同名二进制属性。提取时仅由 --acls 应用一次，
+        // 防止先写二进制 ACL 导致只读文件无法再写属性。仍逐字节复核归档中的原始 ACL。
+        var result = await Run(["--acls", "--xattrs", "--xattrs-include=*", "--xattrs-exclude=system.posix_acl_access",
+            "--numeric-owner", "--same-owner", "-xpf", input, "-C", output], options, token).ConfigureAwait(false);
+        if (result.Success)
+            await PaxTarMemberValidator.VerifyMetadataAsync(input, metadata, options.OutputLineHandler, token).ConfigureAwait(false);
+        return result;
     }
     internal static async Task ValidateMembersAsync(string input, string output, CancellationToken token)
     {

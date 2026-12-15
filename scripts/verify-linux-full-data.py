@@ -85,6 +85,35 @@ def main():
         invoke("compress", "--input", target, "--output", root / "invalid", "--format", "zip", "--preserve-full-data",
                "--no-random-password", "--quiet", expected=2)
         check(not (root / "invalid").exists(), "不支持格式在预检拒绝且零输出")
+
+        # 在原目录已有默认 ACL、文件已有访问 ACL 的条件下锁定写入位，验证只读往返。
+        os.setxattr(target, "user.readonly", bytes([0, 10, 255]))
+        os.setxattr(target / "empty", "user.zero", b"")
+        os.chmod(target / "item.txt", 0o440)
+        os.chmod(target / "empty", 0o550)
+        os.chmod(target, 0o550)
+        try:
+            readonly = {rel: metadata(target / rel) for rel in expected}
+            packages = root / "readonly-packages"
+            options = ("--format", "tar", "--preserve-full-data", "--no-random-password", "--quiet")
+            invoke("compress", "--input", target, "--output", packages, *options, "--test")
+            packed = packages / (target.name + ".tar")
+            check(packed.is_file() and all(metadata(target / rel) == value for rel, value in readonly.items()),
+                  "只读文件与目录冻结保留原件权限和属性")
+            result = root / "readonly-restore"
+            invoke("extract", "--input", packed, "--output", result, *options, "--strict-extract", "--delete-source")
+            check(not packed.exists() and (result / target.name / "item.txt").read_bytes() == b"main-content",
+                  "只读目录严格提取后删除归档")
+            for rel, value in readonly.items():
+                check(metadata(result / target.name / rel) == value, "只读权限、访问控制和用户属性一致：" + str(rel))
+            check(not list(root.rglob(".batchcompress-extract-*")), "只读解压无暂存残留")
+        finally:
+            # 仅在验收结束后恢复本次临时目录的清理权限。
+            for directory in (target, root / "readonly-restore" / target.name):
+                if directory.is_dir():
+                    os.chmod(directory, 0o700)
+                    if (directory / "empty").is_dir():
+                        os.chmod(directory / "empty", 0o700)
     print(f"最终Linux包扩展数据与访问权限验收：{passed} 项通过。", flush=True)
 
 

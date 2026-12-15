@@ -5,6 +5,7 @@ using BatchCompress.Avalonia;
 using BatchCompress.Avalonia.Core.Interfaces;
 using BatchCompress.Avalonia.Core.Models;
 using BatchCompress.Avalonia.Core.Services;
+using BatchCompress.Avalonia.Core.Services.Pipeline;
 
 internal static partial class Program
 {
@@ -101,6 +102,131 @@ internal static partial class Program
             }
         }
         finally { Directory.Delete(root, true); }
+    }
+
+    private static async Task TestLinuxReadonlyMetadata()
+    {
+        if (!OperatingSystem.IsLinux()) throw new TestSkippedException("需 Linux 用户属性与目录权限");
+        var root = CreateBoundaryRoot();
+        try
+        {
+            var source = Path.Combine(root, "只读目录");
+            var child = Directory.CreateDirectory(Path.Combine(source, "nested")).FullName;
+            var file = Path.Combine(child, "只读文件");
+            File.WriteAllText(file, "payload");
+            // 先加属性再锁定原件，覆盖空值、换行和非文本二进制，目录和文件同名属性值各不相同。
+            LinuxFullMetadata.SetTestAttribute(source, "user.tag", [0, 10, 255]);
+            LinuxFullMetadata.SetTestAttribute(child, "user.tag", []);
+            LinuxFullMetadata.SetTestAttribute(file, "user.tag", [1, 0, 2]);
+            // 同时保存扩展属性与含命名用户的访问 ACL，复现重复设置 ACL 造成的权限拒绝。
+            var acl = Convert.FromHexString("0200000001000600FFFFFFFF02000400FEFF000004000400FFFFFFFF10000400FFFFFFFF20000000FFFFFFFF");
+            LinuxFullMetadata.SetTestAttribute(file, "system.posix_acl_access", acl);
+            LinuxFullMetadata.SetTestAttribute(child, "system.posix_acl_default", acl);
+            File.SetUnixFileMode(file, UnixFileMode.UserRead | UnixFileMode.GroupRead);
+            foreach (var path in new[] { child, source })
+                File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserExecute | UnixFileMode.GroupRead | UnixFileMode.GroupExecute);
+            var originals = new[] { source, child, file }.ToDictionary(path => Path.GetRelativePath(root, path),
+                path => (Signature: LinuxFullMetadata.Read(path).Fingerprint(), Time: File.GetLastWriteTimeUtc(path)));
+            void Check(string parent)
+            {
+                foreach (var (relative, value) in originals)
+                {
+                    var path = Path.Combine(parent, relative);
+                    AssertEqual(value.Signature, LinuxFullMetadata.Read(path).Fingerprint());
+                    AssertEqual(value.Time, File.GetLastWriteTimeUtc(path));
+                }
+                AssertEqual("payload", File.ReadAllText(Path.Combine(parent, Path.GetRelativePath(root, file))));
+            }
+            var service = new BatchOperationService(new SevenZipArchiveEngine(), new TestSystemIntegration());
+            var progress = new List<OperationProgressInfo>();
+            var archives = Path.Combine(root, "archives");
+            await service.BatchCompressAsync([source], new() { OutputPath = archives, Extension = "tar",
+                PreserveFullData = true, TestArchive = true }, new SnapshotProgress(progress), CancellationToken.None);
+            Assert(progress.Last().SuccessCount == 1, "只读来源冻结及验证失败：" + progress.Last().Message);
+            Check(root);
+            var archive = Path.Combine(archives, "只读目录.tar");
+            var output = Directory.CreateDirectory(Path.Combine(root, "out")).FullName;
+            var conflict = Path.Combine(output, "只读目录");
+            File.WriteAllText(conflict, "existing");
+            async Task Extract()
+            {
+                progress.Clear();
+                await service.BatchDecompressAsync([new() { FilePath = archive }], new() { OutputPath = output,
+                    Extension = "tar", PreserveFullData = true, StrictExtract = true, DeleteSourceAfter = true,
+                    ExistingFileMode = ExistingFileMode.Overwrite }, new SnapshotProgress(progress), CancellationToken.None);
+                Assert(!Directory.EnumerateDirectories(output, ".batchcompress-extract-*").Any(), "只读暂存未清理");
+            }
+            await Extract();
+            Assert(progress.Last().SuccessCount == 0 && File.Exists(archive), "目标占用时须保留归档");
+            AssertEqual("existing", File.ReadAllText(conflict));
+            File.Delete(conflict);
+            await Extract();
+            Assert(progress.Last().SuccessCount == 1 && !File.Exists(archive), "只读目录提交失败：" + progress.Last().Message);
+            Check(output);
+            Check(root);
+            var mismatch = false;
+            try { LinuxFullMetadata.VerifyExtractedAttributes(file, false, new() { ["user.tag"] = [1, 0, 3] }); }
+            catch (IOException) { mismatch = true; }
+            Assert(mismatch, "必须拦截用户属性等长改写");
+            Check(root);
+        }
+        finally { CompressionSourceSnapshot.DeleteTree(root); }
+    }
+
+    private static async Task TestLinuxReadonlyRollback()
+    {
+        if (!OperatingSystem.IsLinux()) throw new TestSkippedException("需 Linux 目录权限");
+        var root = CreateBoundaryRoot();
+        try
+        {
+            var output = Directory.CreateDirectory(Path.Combine(root, "out")).FullName;
+            var registry = Path.Combine(root, "registry");
+            var mode = UnixFileMode.UserRead | UnixFileMode.UserExecute;
+            var target = Path.Combine(output, "dir");
+            using var cancel = new CancellationTokenSource();
+            using (var transaction = new ExtractionOutputTransaction(output, _ => { }, message =>
+            {
+                if (message.StartsWith("只读暂存目录已移动", StringComparison.Ordinal)) cancel.Cancel();
+            }, registry, preserveFullData: true))
+            {
+                var staged = Directory.CreateDirectory(Path.Combine(transaction.StagingDirectory, "dir")).FullName;
+                File.WriteAllText(Path.Combine(staged, "file"), "content");
+                File.SetUnixFileMode(staged, mode);
+                try { await transaction.CommitAsync(ExistingFileMode.Overwrite, false, cancel.Token); throw new Exception("取消未生效"); }
+                catch (OperationCanceledException) when (cancel.IsCancellationRequested) { }
+            }
+            Assert(!Directory.EnumerateFileSystemEntries(output).Any() && !Directory.EnumerateFileSystemEntries(registry).Any(),
+                "取消后不得遗留只读目录和恢复登记");
+
+            // 构造已移动、尚未写提交标记的日志。先放置另一目录，确保恢复时不放宽它的权限。
+            var workspace = Directory.CreateDirectory(Path.Combine(root, ExtractionRecoveryJournal.WorkspacePrefix + Guid.NewGuid().ToString("N"))).FullName;
+            var staging = Directory.CreateDirectory(Path.Combine(workspace, "files")).FullName;
+            var original = Directory.CreateDirectory(Path.Combine(staging, "dir")).FullName;
+            File.SetUnixFileMode(original, mode);
+            using (var journal = new ExtractionRecoveryJournal(workspace, output))
+            using (var directory = new LinuxProtectedFile(original, true, false))
+            {
+                journal.Append(new("move", target, original, ReadOnlyDirectory: directory.StagedIdentity));
+                ExtractionRecoveryJournal.Register(registry, workspace, output);
+                directory.WithWritableStagedDirectory(original, _ => Directory.Move(original, target));
+            }
+            var other = Path.Combine(output, "saved");
+            Directory.Move(target, other);
+            Directory.CreateDirectory(target);
+            File.WriteAllText(Path.Combine(target, "keep"), "external");
+            File.SetUnixFileMode(target, mode);
+            using var recovery = new ExtractionOutputTransaction(output, _ => { }, registryDirectory: registry);
+            try { await recovery.RecoverOnlyAsync(CancellationToken.None); throw new Exception("未识别替换目录"); }
+            catch (IOException ex) when (ex.Message.Contains("只读目录已被替换")) { }
+            AssertEqual(mode, File.GetUnixFileMode(target));
+            AssertEqual("external", File.ReadAllText(Path.Combine(target, "keep")));
+            Directory.Move(target, Path.Combine(output, "external"));
+            Directory.Move(other, target);
+            await recovery.RecoverOnlyAsync(CancellationToken.None);
+            Assert(!Directory.Exists(target) && !Directory.Exists(workspace) && !Directory.EnumerateFileSystemEntries(registry).Any(),
+                "恢复后应回收已确认身份的只读暂存目录");
+        }
+        finally { CompressionSourceSnapshot.DeleteTree(root); }
     }
 
     private static async Task TestFullDataFormatAndCopyDigest()

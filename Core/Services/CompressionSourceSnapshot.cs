@@ -170,7 +170,9 @@ internal sealed record CompressionSourceSnapshot(string Path, bool IsDirectory, 
             return;
         }
 
-        if (attributes.HasFlag(FileAttributes.ReadOnly)) File.SetAttributes(path, attributes & ~FileAttributes.ReadOnly);
+        // Linux 删除文件只需父目录可写，避免更改指向同一文件的其他硬链接权限。
+        if (!OperatingSystem.IsLinux() && attributes.HasFlag(FileAttributes.ReadOnly))
+            File.SetAttributes(path, attributes & ~FileAttributes.ReadOnly);
         File.Delete(path);
     }
 }

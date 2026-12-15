@@ -93,7 +93,8 @@ internal static class SourceRecovery
                 throw new IOException("恢复结果与原始清单不符，未发布恢复结果：" + candidate);
             token.ThrowIfCancellationRequested();
             // 同卷无覆盖改名，即使复制时原路径被重新创建也不能挪走它。
-            Move(candidate, source);
+            if (incremental) Move(candidate, source);
+            else MoveStagedCopy(candidate, source);
             warn((incremental ? "已补齐并核验完整来源：" : "已从冻结副本核验并恢复完整来源：") + source);
             if (incremental) return;
         }
@@ -137,7 +138,7 @@ internal static class SourceRecovery
             }
             token.ThrowIfCancellationRequested();
             CheckDirectory(Path.GetDirectoryName(target)!);
-            Move(copy, target);
+            MoveStagedCopy(copy, target);
             warn("来源恢复补齐完成：" + relative);
         }
 
@@ -268,6 +269,18 @@ internal static class SourceRecovery
         try { CheckedAttributes(path); return true; }
         catch (FileNotFoundException) { return false; }
         catch (DirectoryNotFoundException) { return false; }
+    }
+
+    private static void MoveStagedCopy(string path, string target)
+    {
+        // 只有本次从冻结副本重建的目录可短暂放开所有者写入位，不改隔离原件或目标父目录。
+        if (OperatingSystem.IsLinux() && CheckedAttributes(path).HasFlag(FileAttributes.Directory) &&
+            !File.GetUnixFileMode(path).HasFlag(UnixFileMode.UserWrite))
+        {
+            using var directory = new LinuxProtectedFile(path, directory: true, delete: false);
+            directory.WithWritableStagedDirectory(path, _ => Directory.Move(path, target));
+        }
+        else Move(path, target);
     }
 
     private static void Move(string path, string target)

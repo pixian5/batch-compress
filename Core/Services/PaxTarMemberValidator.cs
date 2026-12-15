@@ -10,20 +10,26 @@ using System.Threading.Tasks;
 namespace BatchCompress.Avalonia.Core.Services;
 
 // GPT-6：GNU PAX的ACL值包含换行、扩展属性包含二进制；必须按记录字节长度解析，不能按行拆分。
-// 本验证器只接受可证明的普通文件/目录；GNU tar仍负责真正还原原始ACL和扩展属性。
+// 本验证器只接受普通文件和目录。记录原始属性所在的扩展头，供提取后复核。
 internal static class PaxTarMemberValidator
 {
     private static readonly UTF8Encoding StrictUtf8 = new(false, true);
     private const int BlockSize = 512;
     private const int MaxExtendedHeader = 16 * 1024 * 1024;
 
-    internal static async Task ValidateAsync(string archive, string output, CancellationToken token)
+    internal readonly record struct MetadataHeader(string Target, bool Directory, long Offset, int Size);
+    private const string AttributePrefix = "SCHILY.xattr.";
+
+    internal static async Task ValidateAsync(string archive, string output, CancellationToken token,
+        List<MetadataHeader>? metadata = null)
     {
         await using var stream = File.OpenRead(archive);
         var header = new byte[BlockSize];
         var seen = new HashSet<string>(StringComparer.Ordinal);
         var root = Path.GetFullPath(output);
         Dictionary<string, byte[]>? pending = null;
+        long pendingOffset = 0;
+        int pendingSize = 0;
         while (stream.Position < stream.Length)
         {
             token.ThrowIfCancellationRequested();
@@ -51,6 +57,8 @@ internal static class PaxTarMemberValidator
             {
                 if (size > MaxExtendedHeader) throw Invalid("PAX扩展头超过16MiB上限");
                 EnsureBody(stream, size);
+                pendingOffset = stream.Position;
+                pendingSize = (int)size;
                 var body = new byte[(int)size];
                 await stream.ReadExactlyAsync(body, token).ConfigureAwait(false);
                 stream.Position += PaddedSize(size) - size;
@@ -74,7 +82,6 @@ internal static class PaxTarMemberValidator
                     (!long.TryParse(Encoding.ASCII.GetString(bytes), NumberStyles.None, CultureInfo.InvariantCulture, out size) || size < 0))
                     throw Invalid("无效的PAX成员大小");
                 if (pending.ContainsKey("linkpath")) throw Invalid("普通成员不能指定链接目标");
-                pending = null;
             }
             if (name.Length == 0 || name.Contains((char)0) || Path.IsPathRooted(name) || name.Split('/').Contains(".."))
                 throw Invalid("成员路径越界：" + name);
@@ -82,10 +89,38 @@ internal static class PaxTarMemberValidator
             if (!FileSystemPathIdentity.IsStrictDescendant(target, root, root) || !seen.Add(target))
                 throw Invalid("成员路径越界或重复：" + name);
             if (type == (byte)'5' && size != 0) throw Invalid("目录携带文件内容");
+            if (pending is not null && pending.Keys.Any(IsRawAttribute))
+                metadata?.Add(new(target, type == (byte)'5', pendingOffset, pendingSize));
+            pending = null;
             EnsureBody(stream, size);
             stream.Position += PaddedSize(size);
         }
         throw Invalid("缺少TAR结束块");
+    }
+
+    private static bool IsRawAttribute(string key) => key.StartsWith(AttributePrefix, StringComparison.Ordinal);
+
+    // GNU tar 可能在设置只读目录的用户属性失败时仍返回 0。按已验证的偏移逐个读取，
+    // 避免积攒所有二进制属性。仅补写私有暂存树缺少的用户属性，不接管系统属性。
+    internal static async Task VerifyMetadataAsync(string archive, List<MetadataHeader> metadata,
+        Action<string>? log, CancellationToken token)
+    {
+        if (metadata.Count == 0) return;
+        await using var stream = File.OpenRead(archive);
+        foreach (var entry in metadata)
+        {
+            token.ThrowIfCancellationRequested();
+            stream.Position = entry.Offset;
+            var body = new byte[entry.Size];
+            await stream.ReadExactlyAsync(body, token).ConfigureAwait(false);
+            var expected = ParseRecords(body).Where(pair => IsRawAttribute(pair.Key))
+                .ToDictionary(pair => pair.Key[AttributePrefix.Length..], pair => pair.Value, StringComparer.Ordinal);
+            var path = entry.Target;
+            if (Directory.Exists(path) != entry.Directory || !string.Equals(path, FileSystemPathIdentity.ResolveBestEffort(path), StringComparison.Ordinal))
+                throw Invalid("暂存成员身份变化：" + path);
+            var restored = LinuxFullMetadata.VerifyExtractedAttributes(path, entry.Directory, expected);
+            if (restored > 0) log?.Invoke($"已补写并逐字节核对目录用户属性，数量 {restored}，位置 {path}");
+        }
     }
 
     private static Dictionary<string, byte[]> ParseRecords(byte[] body)
@@ -102,6 +137,7 @@ internal static class PaxTarMemberValidator
             var equal = Array.IndexOf(body, (byte)'=', space + 1, position + length - space - 2);
             if (equal <= space + 1) throw Invalid("PAX记录缺少属性名");
             var key = StrictUtf8.GetString(body, space + 1, equal - space - 1);
+            if (key.Contains((char)0)) throw Invalid("PAX属性名含空字符");
             // 只接收本模式使用的标准元数据，拒绝会重解释文件类型/稀疏布局的私有扩展。
             if (key is not ("path" or "linkpath" or "size" or "uid" or "gid" or "uname" or "gname" or
                 "mtime" or "atime" or "ctime" or "charset" or "hdrcharset" or "comment" or "SCHILY.acl.access" or "SCHILY.acl.default") &&

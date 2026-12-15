@@ -152,6 +152,7 @@ internal sealed class ExtractionOutputTransaction : IDisposable
         }
         finally
         {
+            foreach (var replacement in _replacements) replacement.ReadOnlyDirectory?.Dispose();
             _journal = null;
             journal.Dispose();
             if (finished || registration is null) CleanupWorkspace(_workspaceDirectory, _warn, registration);
@@ -229,16 +230,30 @@ internal sealed class ExtractionOutputTransaction : IDisposable
             includeDescendants: File.GetAttributes(source).HasFlag(FileAttributes.Directory));
         var replacement = new Replacement(source, target,
             targetExists ? Path.Combine(_workspaceDirectory, $"backup-{_replacements.Count}") : null);
-        _journal!.Append(new ExtractionRecoveryJournal.Entry("move", target, source, replacement.BackupPath));
         _replacements.Add(replacement);
+        if (_preserveFullData && OperatingSystem.IsLinux() && !targetExists && Directory.Exists(source) &&
+            !File.GetUnixFileMode(source).HasFlag(UnixFileMode.UserWrite))
+            replacement.ReadOnlyDirectory = new LinuxProtectedFile(source, directory: true, delete: false);
+        _journal!.Append(new ExtractionRecoveryJournal.Entry("move", target, source, replacement.BackupPath,
+            replacement.ReadOnlyDirectory?.StagedIdentity));
         if (replacement.BackupPath is not null)
         {
             MoveEntry(target, replacement.BackupPath);
             replacement.BackupMoved = true;
         }
 
-        MoveEntry(source, target);
-        replacement.OutputMoved = true;
+        void Publish()
+        {
+            MoveEntry(source, target);
+            replacement.OutputMoved = true;
+        }
+        if (replacement.ReadOnlyDirectory is { } directory)
+        {
+            // 留下原目录句柄直到事务结束，取消回滚时只对同一个目录短暂恢复写入权。
+            directory.WithWritableStagedDirectory(source, _ => Publish());
+            _trace?.Invoke("只读暂存目录已移动并还原权限：" + target);
+        }
+        else Publish();
     }
 
     private void EnsureDirectory(string directory)
@@ -283,7 +298,7 @@ internal sealed class ExtractionOutputTransaction : IDisposable
                 {
                     cancellationToken.ThrowIfCancellationRequested();
                     if (entry.Kind == "move")
-                        ReverseMove(entry.Source!, entry.Target!, entry.Backup);
+                        ReverseMove(entry.Source!, entry.Target!, entry.Backup, entry.ReadOnlyDirectory);
                     else
                         RemoveEmptyDirectory(entry.Target!);
                 }
@@ -300,6 +315,9 @@ internal sealed class ExtractionOutputTransaction : IDisposable
         foreach (var entry in pending.Entries)
         {
             var target = entry.Target;
+            if (entry.ReadOnlyDirectory is { } identity && (!OperatingSystem.IsLinux() || entry.Kind != "move" ||
+                entry.Backup is not null || (identity.Mode & 0xf000) != 0x4000 || (identity.Mode & (int)UnixFileMode.UserWrite) != 0))
+                throw new IOException("只读目录恢复记录无效，保留暂存目录：" + pending.Workspace);
             if (entry.Kind == "mkdir" && IsRecoveryPath(target, parent) &&
                 (FileSystemPathIdentity.IsSameOrDescendant(target!, pending.Output, parent) ||
                  FileSystemPathIdentity.IsSameOrDescendant(pending.Output, target!, parent)))
@@ -329,9 +347,22 @@ internal sealed class ExtractionOutputTransaction : IDisposable
             FileSystemPathIdentity.ResolveBestEffort(parent), parent);
     }
 
-    private static void ReverseMove(string source, string target, string? backup)
+    private static void ReverseMove(string source, string target, string? backup,
+        LinuxProtectedFile.DirectoryIdentity? readOnlyDirectory)
     {
         var sourceExists = TryGetAttributes(source, out _);
+        if (readOnlyDirectory is not null)
+        {
+            // 进程退出后原句柄已丢失。先确认仍是已登记的目录，再将其移回私有暂存区。
+            if (sourceExists || !TryGetAttributes(target, out _)) return;
+            using var directory = new LinuxProtectedFile(target, directory: true, delete: false);
+            var current = directory.StagedIdentity;
+            var writable = readOnlyDirectory with { Mode = (ushort)(readOnlyDirectory.Mode | (int)UnixFileMode.UserWrite) };
+            if (current != readOnlyDirectory && current != writable)
+                throw new IOException("只读目录已被替换或修改，保留恢复登记：" + target);
+            directory.WithWritableStagedDirectory(target, _ => Directory.Move(target, source));
+            return;
+        }
         if (backup is null)
         {
             if (!sourceExists && TryGetAttributes(target, out _)) MoveEntry(target, source);
@@ -358,7 +389,10 @@ internal sealed class ExtractionOutputTransaction : IDisposable
             {
                 if (replacement.OutputMoved)
                 {
-                    MoveEntry(replacement.TargetPath, replacement.SourcePath);
+                    void Undo() => MoveEntry(replacement.TargetPath, replacement.SourcePath);
+                    if (replacement.ReadOnlyDirectory is { } directory)
+                        directory.WithWritableStagedDirectory(replacement.TargetPath, _ => Undo());
+                    else Undo();
                 }
                 if (replacement.BackupMoved)
                 {
@@ -450,7 +484,12 @@ internal sealed class ExtractionOutputTransaction : IDisposable
             warn($"清理解压暂存目录失败：{workspace}：{ex.Message}");
             return;
         }
-        try { if (Directory.Exists(retired)) Directory.Delete(retired, recursive: true); }
+        try
+        {
+            // 解压失败或目标冲突时，私有暂存树可能仍含只读目录。清理不能跟随链接。
+            if (OperatingSystem.IsLinux()) CompressionSourceSnapshot.DeleteTree(retired);
+            else if (Directory.Exists(retired)) Directory.Delete(retired, recursive: true);
+        }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             warn($"清理已结束的解压暂存目录失败：{retired}：{ex.Message}");
@@ -463,6 +502,7 @@ internal sealed class ExtractionOutputTransaction : IDisposable
         public string TargetPath { get; } = targetPath;
         public string? BackupPath { get; } = backupPath;
         public bool BackupMoved { get; set; }
+        public LinuxProtectedFile? ReadOnlyDirectory { get; set; }
         public bool OutputMoved { get; set; }
     }
 }

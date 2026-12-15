@@ -256,6 +256,8 @@ internal static partial class Program
             ("增量恢复并发占用与等长改写保护", TestRecoveryMutationDuringCopy),
             ("只读工作区与链接清理边界", TestPrivateWorkspaceCleanupBoundaries),
             ("完整数据流权限与扩展属性往返", TestFullDataRoundTrip),
+            ("Linux只读文件和目录扩展属性往返与冲突清理", TestLinuxReadonlyMetadata),
+            ("Linux只读目录提交取消与中断恢复", TestLinuxReadonlyRollback),
             ("完整数据格式边界与单次复制摘要", TestFullDataFormatAndCopyDigest),
             ("完整数据目标冲突及元数据变化保护", TestFullDataConflictAndChangedMetadata),
             ("扩展数据提交竞态与TAR成员边界", TestFullDataCommitAndTarBoundaries),
