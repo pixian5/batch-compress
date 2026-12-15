@@ -31,6 +31,8 @@ internal static partial class Program
             return ExerciseProtectedRestore(restoreFixture, restorePhase);
         if (args is ["--exercise-workspace-crash", var workspaceFixture, var workspaceKind])
             return ExerciseWorkspaceCrash(workspaceFixture, workspaceKind);
+        if (args is ["--workspace-lease-race-worker", var registration, var ready, var startSignal, var winnerSignal, var finishSignal])
+            return ExerciseWorkspaceLeaseRaceWorker(registration, ready, startSignal, winnerSignal, finishSignal);
 
         var tests = new (string Name, Func<Task> Run)[]
         {
@@ -232,6 +234,8 @@ internal static partial class Program
             ("更新归档逐成员验证后处理", TestVerifiedUpdatePostProcessing),
             ("恢复管理范围与活动保护", TestRecoveryManagementSafety),
             ("工作区空租约清理与接管保护", TestWorkspaceLeaseCleanup),
+            ("后台空租约扫描与单次任务", TestWorkspaceLeaseBackgroundSweep),
+            ("跨进程同时争抢工作区租约", TestWorkspaceLeaseCrossProcessContention),
             ("旧版来源恢复登记只读保留", TestLegacyWorkspaceProtection),
             ("解压后处理逐成员发布证明", TestExtractionPostProcessContentProof),
             ("解压后来源替换与输出变化保护", TestExtractionPostProcessChangedPaths),

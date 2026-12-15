@@ -1,4 +1,5 @@
 using BatchCompress.Avalonia.Core.Services;
+using System.Diagnostics;
 using System.Text.Json.Nodes;
 
 internal static partial class Program
@@ -53,6 +54,132 @@ internal static partial class Program
             return Task.CompletedTask;
         }
         finally { Directory.Delete(root, true); }
+    }
+
+    private static async Task TestWorkspaceLeaseBackgroundSweep()
+    {
+        var root = CreateBoundaryRoot();
+        try
+        {
+            string Reference() => Path.Combine(root, $"workspace-{Guid.NewGuid():N}.json");
+            var first = Reference();
+            var second = Reference();
+            var active = Reference();
+            File.WriteAllBytes(first + ".lock", []);
+            File.WriteAllBytes(second + ".lock", []);
+            using var holder = new WorkspaceLease(active, create: true);
+            var messages = new List<string>();
+            var sweep = WorkspaceLease.SweepOnce(root, messages.Add, CancellationToken.None);
+            await sweep.WaitAsync(TimeSpan.FromSeconds(20));
+            Assert(!File.Exists(first + ".lock") && !File.Exists(second + ".lock"), "后台扫描应回收无主空租约");
+            Assert(File.Exists(active + ".lock"), "后台扫描不得删除活动租约");
+            Assert(messages.Any(message => message.Contains("2 个", StringComparison.Ordinal)), "后台扫描应报告回收数量");
+            Assert(ReferenceEquals(sweep, WorkspaceLease.SweepOnce(root, messages.Add, CancellationToken.None)),
+                "同一登记目录在进程内只应启动一次后台清理");
+            using var cancellation = new CancellationTokenSource();
+            cancellation.Cancel();
+            AssertThrows<OperationCanceledException>(() => WorkspaceLease.SweepOnce(root, messages.Add, cancellation.Token));
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
+    private static async Task TestWorkspaceLeaseCrossProcessContention()
+    {
+        var root = CreateBoundaryRoot();
+        const int workerCount = 8;
+        var workers = new List<Process>();
+        try
+        {
+            var registration = Path.Combine(root, $"workspace-{Guid.NewGuid():N}.json");
+            File.WriteAllText(registration, "{}");
+            var startSignal = Path.Combine(root, "start");
+            var winnerSignal = Path.Combine(root, "winner");
+            var finishSignal = Path.Combine(root, "finish");
+
+            for (var index = 0; index < workerCount; index++)
+            {
+                var ready = Path.Combine(root, $"ready-{index:D2}");
+                var start = new ProcessStartInfo(Environment.ProcessPath!) { UseShellExecute = false, CreateNoWindow = true };
+                if (Path.GetFileNameWithoutExtension(start.FileName).Equals("dotnet", StringComparison.OrdinalIgnoreCase))
+                    start.ArgumentList.Add(typeof(Program).Assembly.Location);
+                start.ArgumentList.Add("--workspace-lease-race-worker");
+                start.ArgumentList.Add(registration);
+                start.ArgumentList.Add(ready);
+                start.ArgumentList.Add(startSignal);
+                start.ArgumentList.Add(winnerSignal);
+                start.ArgumentList.Add(finishSignal);
+                workers.Add(Process.Start(start) ?? throw new IOException("无法启动租约竞争子进程"));
+            }
+
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+            var readyFiles = Enumerable.Range(0, workerCount)
+                .Select(index => Path.Combine(root, $"ready-{index:D2}")).ToArray();
+            while (readyFiles.Any(path => !File.Exists(path)))
+            {
+                timeout.Token.ThrowIfCancellationRequested();
+                if (workers.Any(worker => worker.HasExited))
+                    throw new InvalidOperationException("租约竞争进程未能到达同步点");
+                await Task.Delay(10, timeout.Token);
+            }
+
+            File.WriteAllText(startSignal, "go");
+            while (!File.Exists(winnerSignal) || workers.Count(worker => worker.HasExited) < workerCount - 1)
+            {
+                timeout.Token.ThrowIfCancellationRequested();
+                await Task.Delay(10, timeout.Token);
+            }
+
+            var winner = workers.Single(worker => !worker.HasExited);
+            File.WriteAllText(finishSignal, "release");
+            await Task.WhenAll(workers.Select(worker => worker.WaitForExitAsync().WaitAsync(timeout.Token)));
+            AssertEqual(0, winner.ExitCode);
+            AssertEqual(workerCount - 1, workers.Count(worker => worker.ExitCode == 7));
+            Assert(File.Exists(registration + ".lock"), "登记仍存在时，唯一持有者退出后应保留空租约供接管");
+            File.Delete(registration);
+            AssertEqual(1, WorkspaceLease.Sweep(root, CancellationToken.None));
+            Assert(!File.Exists(registration + ".lock"), "登记删除后应回收唯一持有者留下的空租约");
+        }
+        finally
+        {
+            foreach (var worker in workers)
+            {
+                if (!worker.HasExited)
+                {
+                    worker.Kill(true);
+                    worker.WaitForExit();
+                }
+                worker.Dispose();
+            }
+            Directory.Delete(root, true);
+        }
+    }
+
+    private static int ExerciseWorkspaceLeaseRaceWorker(string registration, string ready, string startSignal,
+        string winnerSignal, string finishSignal)
+    {
+        File.WriteAllText(ready, Environment.ProcessId.ToString());
+        var deadline = Stopwatch.StartNew();
+        while (!File.Exists(startSignal))
+        {
+            if (deadline.Elapsed > TimeSpan.FromSeconds(20)) return 8;
+            Thread.Sleep(5);
+        }
+
+        try
+        {
+            using var lease = new WorkspaceLease(registration, create: false);
+            File.WriteAllText(winnerSignal, Environment.ProcessId.ToString());
+            while (!File.Exists(finishSignal))
+            {
+                if (deadline.Elapsed > TimeSpan.FromSeconds(20)) return 9;
+                Thread.Sleep(5);
+            }
+            return 0;
+        }
+        catch (IOException)
+        {
+            return 7;
+        }
     }
 
     private static async Task TestLegacyWorkspaceProtection()

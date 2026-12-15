@@ -18,6 +18,9 @@ internal static partial class Program
     private static int Main(string[] args)
     {
         if (args is ["--native-background", var fixture, var language, var scale]) return RunNativeBackground(fixture, language, double.Parse(scale, System.Globalization.CultureInfo.InvariantCulture));
+        if (args is ["--x11-dpi-probe", var dpiRoot, var dpiLanguage, var dpiScale]) return RunX11DpiProbe(dpiRoot, dpiLanguage, double.Parse(dpiScale, System.Globalization.CultureInfo.InvariantCulture));
+        if (args is ["--x11-tray-probe", var trayRoot]) return RunX11TrayProbe(trayRoot);
+        if (args is ["--x11-tray-host", var trayHostRoot]) return RunX11TrayHost(trayHostRoot);
         AppBuilder.Configure<TestApplication>().UseHeadless(new AvaloniaHeadlessPlatformOptions())
             .SetupWithoutStarting();
         try

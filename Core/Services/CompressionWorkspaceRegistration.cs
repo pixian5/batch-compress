@@ -58,7 +58,11 @@ internal sealed class CompressionWorkspaceRegistration : IDisposable
     {
         if (!Directory.Exists(Registry)) return;
         // 手动恢复只处理用户选中的登记，不顺带修改其他工作区。
-        if (selectedReference is null) WorkspaceLease.SweepOnce(Registry, warn, token);
+        if (selectedReference is null)
+        {
+            // 空租约只清理锁文件，异步执行不耽误本次工作区恢复和归档任务。
+            _ = WorkspaceLease.SweepOnce(Registry, warn, token);
+        }
         foreach (var registration in Directory.EnumerateFiles(Registry, "*.json"))
         {
             token.ThrowIfCancellationRequested();

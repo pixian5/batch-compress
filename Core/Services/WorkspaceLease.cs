@@ -1,6 +1,8 @@
 using System;
+using System.Collections.Concurrent;
 using System.IO;
 using System.Threading;
+using System.Threading.Tasks;
 
 namespace BatchCompress.Avalonia.Core.Services;
 
@@ -11,7 +13,8 @@ internal sealed class WorkspaceLease : IDisposable
     private const string Prefix = "workspace-";
     private const string Suffix = ".json.lock";
     private static readonly Mutex Gate = new(false, "BatchCompress.WorkspaceLease.v1");
-    private static int _swept;
+    // 每个登记目录只启动一次后台清理。测试和便携目录可能使用不同根路径，不能共用一个任务。
+    private static readonly ConcurrentDictionary<string, Task> Sweeps = new(StringComparer.Ordinal);
     private readonly string _registration;
     private readonly FileStream _stream;
 
@@ -37,18 +40,32 @@ internal sealed class WorkspaceLease : IDisposable
         TryReclaim(_registration + ".lock", CancellationToken.None);
     }
 
-    internal static void SweepOnce(string registry, Action<string> log, CancellationToken token)
+    internal static Task SweepOnce(string registry, Action<string> log, CancellationToken token)
     {
-        if (Interlocked.Exchange(ref _swept, 1) != 0) return;
+        // 调用方取消时不启动清理；已启动的扫描独立完成，避免拖住首个批次。
+        token.ThrowIfCancellationRequested();
+        var key = Path.GetFullPath(registry);
+        return Sweeps.GetOrAdd(key, _ => Task.Run(() => SweepSafely(key, log)));
+    }
+
+    private static void SweepSafely(string registry, Action<string> log)
+    {
         try
         {
-            var count = Sweep(registry, token);
-            if (count > 0) log($"已清理无登记且无活动持有者的空工作区租约：{count} 个。");
+            // 清理独立于用户任务继续执行，逐个租约仍经过全局互斥和活动状态复查。
+            var count = Sweep(registry, CancellationToken.None);
+            if (count > 0) TryLog(log, $"已清理无登记且无活动持有者的空工作区租约：{count} 个。");
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex)
         {
-            log($"空工作区租约扫描未完成，保留未确认文件：{ex.Message}");
+            TryLog(log, $"空工作区租约扫描未完成，保留未确认文件：{ex.Message}");
         }
+    }
+
+    private static void TryLog(Action<string> log, string message)
+    {
+        try { log(message); }
+        catch (Exception) { /* 日志接收方失败不能终止后台清理。 */ }
     }
 
     internal static int Sweep(string registry, CancellationToken token)
