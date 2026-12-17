@@ -10,6 +10,19 @@ internal static partial class Program
     // 使用真实 7z 分卷覆盖内容损坏、缺卷和取消，确认编号预检不代表内容已验证。
     private static async Task TestTruncatedRealVolumeKeepsSourcesAndOutput()
     {
+        // 两种随机内容大小和分卷尺寸，复用同一故障矩阵检查不同卷边界。
+        foreach (var sample in new[]
+        {
+            (PayloadBytes: 1024 * 1024, VolumeSize: "100k"),
+            (PayloadBytes: 2 * 1024 * 1024, VolumeSize: "250k")
+        })
+        {
+            await TestRealVolumeCorruptionSample(sample.PayloadBytes, sample.VolumeSize);
+        }
+    }
+
+    private static async Task TestRealVolumeCorruptionSample(int payloadBytes, string volumeSize)
+    {
         var root = CreateBoundaryRoot();
         try
         {
@@ -17,7 +30,7 @@ internal static partial class Program
             if (!await engine.IsAvailableAsync()) throw new TestSkippedException("缺少真实 7-Zip");
 
             var source = Path.Combine(root, "payload.bin");
-            var payload = new byte[1024 * 1024];
+            var payload = new byte[payloadBytes];
             RandomNumberGenerator.Fill(payload);
             await File.WriteAllBytesAsync(source, payload);
             var archive = Path.Combine(root, "payload.7z");
@@ -25,7 +38,7 @@ internal static partial class Program
             {
                 ArchiveFormat = "7z",
                 CompressionLevel = CompressionLevel.Store,
-                VolumeSize = "100k",
+                VolumeSize = volumeSize,
                 TestArchive = true
             });
             Assert(created.Success, $"真实分卷准备失败：{created.ErrorMessage}");
@@ -87,7 +100,7 @@ internal static partial class Program
             Assert((await engine.CompressAsync(source, archive, new()
             {
                 ArchiveFormat = "7z", CompressionLevel = CompressionLevel.Store,
-                VolumeSize = "100k", TestArchive = true
+                VolumeSize = volumeSize, TestArchive = true
             })).Success, "重建真实分卷失败");
             var originalVolumes = volumes.ToDictionary(path => path, File.ReadAllBytes);
             foreach (var scenario in new[] { "same-length", "missing-first", "missing-middle", "cancel" })

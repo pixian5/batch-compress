@@ -25,6 +25,8 @@ internal static partial class Program
             if (args.Contains("--manifest-stress")) { await RunManifestStress(root); return; }
             if (args.Contains("--manifest-proof-stress")) { await RunManifestProofStress(root); return; }
             if (args.Contains("--manifest-proof-100k")) { await RunManifestProofStress(root, [100_000]); return; }
+            if (args.Contains("--manifest-proof-250k")) { await RunManifestProofStress(root, [250_000]); return; }
+            if (args.Contains("--manifest-proof-500k")) { await RunManifestProofStress(root, [500_000]); return; }
             if (args.Contains("--manifest-delete-proof")) { await RunManifestDeleteProof(root); return; }
             if (args.Contains("--workspace-lease-stress")) { await RunWorkspaceLeaseStress(root); return; }
             if (args.Contains("--volume-test-cost")) { await RunVolumeTestCost(root); return; }

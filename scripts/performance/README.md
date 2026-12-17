@@ -22,6 +22,7 @@ dotnet run --project scripts/performance/PerformanceProbe.csproj -c Release -- o
 - `--manifest-stress`：创建10000、50000、100000个文件的目录清单，记录清单读取耗时、分配字节、峰值工作集与条目数，用于评估大目录扫描成本。
 - `--manifest-proof-stress`：分层创建100000、250000、500000个文件，分别测 `SourceManifest.ReadAsync`（读取来源清单）和 `Verify`（来源复核）的耗时、累计分配、峰值工作集和可读取的进程句柄数，并输出预期、实际、完成复核的成员数量。该模式为显式压力测试，会创建最多50万个临时文件，不会随默认样本运行，也不执行压缩或删除来源。
 - `--manifest-proof-100k`：只运行100000文件档，便于优化前后快速比较完整来源复核耗时、分配量与工作集。
+- `--manifest-proof-250k` 和 `--manifest-proof-500k`：分别只运行250000或500000文件档，可单独重复完整来源读取、复核与取消测量，避免每次都重跑其余规模。
 - `--manifest-delete-proof`：创建100000个小文件及分层目录，使用真实7-Zip执行压缩和归档完整性测试，再运行来源证明与删除。成功条件包括批次成功且无后处理失败、输出归档存在、来源目录消失，以及逐条删除日志数量等于预期清单成员数。输出夹具生成和端到端耗时、累计分配、峰值工作集、进程树I/O、成功计数与 `PHASE`（阶段）耗时/句柄/工作集。按 Ctrl+C（控制台中断）会取消当前操作，并在结束后清理隔离夹具。此压力模式只在明确调用时运行。
 - `--workspace-lease-stress`：在0、1000、10000个锁文件规模下分别生成同步和后台两套隔离夹具，混合无主空锁、仍有登记的空锁、被活动租约持有的锁、非空锁和无效名称。同步 `WorkspaceLease.Sweep`（租约扫描）输出耗时、累计分配、峰值工作集和可读取的进程句柄数。`WorkspaceLease.SweepOnce`（后台单次扫描）另外输出方法返回任务的调用耗时和从调用开始到任务完成的总耗时。两条路径均核对预期与实际回收数及剩余数。
 - `--volume-test-cost`：对16MiB数据按约1KiB分卷，交替执行“测试全部卷”和“仅测试首尾卷”各若干组，记录往返摘要与卷数，用于评估分卷完整性预检的实际成本。
@@ -37,3 +38,5 @@ dotnet run --project scripts/performance/PerformanceProbe.csproj -c Release -- o
 ## 托盘与DPI
 
 `scripts/x11-set-dpi.py` 在隔离X11显示中设置 `Xft.dpi`，`--hold` 保持X连接避免资源属性被清空。`scripts/x11-tray-dbus.sh` 在隔离D-Bus会话中启动最小 `org.kde.StatusNotifierWatcher` 宿主，调用托盘项的 `Activate` 验证窗口显隐，不注入鼠标键盘事件。两者仅限已授权Linux x64服务器。
+
+0.8.57 在服务器完成 100000 文件 3 次、250000 与 500000 文件各 2 次采样。测试先串行运行，并在测后核对自动删除的临时夹具及磁盘余量。
