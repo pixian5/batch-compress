@@ -8,7 +8,7 @@ using BatchCompress.Avalonia.Core.Services;
 using Microsoft.Extensions.Logging;
 
 // GPT-6：固定夹具与多次采样，比较当前/优化版本；只处理本程序生成的数据。
-internal static class Program
+internal static partial class Program
 {
     private static async Task Main(string[] args)
     {
@@ -18,11 +18,15 @@ internal static class Program
             throw new PlatformNotSupportedException("默认仅测试win64；Linux服务器须指定--allow-non-win64");
         if (OperatingSystem.IsLinux() && File.ReadAllText("/proc/sys/kernel/osrelease").Contains("microsoft", StringComparison.OrdinalIgnoreCase))
             throw new PlatformNotSupportedException("本项目禁止WSL测试");
-        var root = Path.Combine(Path.GetTempPath(), "bc-perf-0854-" + Guid.NewGuid().ToString("N"));
+        var root = Path.Combine(Path.GetTempPath(), "bc-perf-0855-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(root);
         try
         {
             if (args.Contains("--manifest-stress")) { await RunManifestStress(root); return; }
+            if (args.Contains("--manifest-proof-stress")) { await RunManifestProofStress(root); return; }
+            if (args.Contains("--manifest-proof-100k")) { await RunManifestProofStress(root, [100_000]); return; }
+            if (args.Contains("--manifest-delete-proof")) { await RunManifestDeleteProof(root); return; }
+            if (args.Contains("--workspace-lease-stress")) { await RunWorkspaceLeaseStress(root); return; }
             if (args.Contains("--volume-test-cost")) { await RunVolumeTestCost(root); return; }
             if (args.Contains("--update-transaction")) { await RunUpdateTransaction(root); return; }
             if (args.Contains("--move-identity")) { await RunMoveIdentity(root); return; }
@@ -147,6 +151,354 @@ internal static class Program
             }));
             manifest = null;
             Directory.Delete(fixture, true);
+        }
+    }
+
+    // GPT-6：测量来源保护清单读取和完整复核，保留真实内容摘要与元数据检查。
+    private static async Task RunManifestProofStress(string root, int[]? selectedCounts = null)
+    {
+        const int shardCount = 100;
+        const int payloadSize = 96;
+        foreach (var fileCount in selectedCounts ?? [100_000, 250_000, 500_000])
+        {
+            var fixture = Path.Combine(root, $"manifest-proof-{fileCount}");
+            var tree = Path.Combine(fixture, "tree");
+            Directory.CreateDirectory(tree);
+            var shardPaths = Enumerable.Range(0, shardCount)
+                .Select(index => Path.Combine(tree, $"shard-{index:D3}")).ToArray();
+            foreach (var path in shardPaths) Directory.CreateDirectory(path);
+            var createClock = Stopwatch.StartNew();
+            await Parallel.ForEachAsync(Enumerable.Range(0, fileCount),
+                new ParallelOptions { MaxDegreeOfParallelism = Math.Clamp(Environment.ProcessorCount, 2, 8) },
+                async (index, token) =>
+                {
+                    var content = new byte[payloadSize];
+                    BitConverter.TryWriteBytes(content.AsSpan(), index);
+                    var shard = index % shardCount;
+                    await File.WriteAllBytesAsync(Path.Combine(shardPaths[shard], $"item-{index:D6}.bin"), content, token);
+                });
+            var creationMs = createClock.Elapsed.TotalMilliseconds;
+
+            CollectGarbageForMeasurement();
+            var readAllocatedStart = GC.GetTotalAllocatedBytes(precise: true);
+            var handlesBeforeRead = ReadHandleCount();
+            SourceManifest? manifest = null;
+            var readClock = Stopwatch.StartNew();
+            var readPeak = await MeasurePeakWorkingSetAsync(async () =>
+                manifest = await SourceManifest.ReadAsync(tree, CancellationToken.None));
+            var readMs = readClock.Elapsed.TotalMilliseconds;
+            var readAllocatedBytes = GC.GetTotalAllocatedBytes(precise: true) - readAllocatedStart;
+            var handlesAfterRead = ReadHandleCount();
+            var expectedEntries = fileCount + shardCount + 1;
+            if (manifest?.Entries.Count != expectedEntries)
+                throw new IOException($"来源清单数量错误：预期 {expectedEntries}，实际 {manifest?.Entries.Count}");
+
+            CollectGarbageForMeasurement();
+            var verifyAllocatedStart = GC.GetTotalAllocatedBytes(precise: true);
+            var verifyClock = Stopwatch.StartNew();
+            var verifyPeak = await MeasurePeakWorkingSetAsync(() =>
+            {
+                manifest.Verify(CancellationToken.None);
+                return Task.CompletedTask;
+            });
+            var verifyMs = verifyClock.Elapsed.TotalMilliseconds;
+            var verifyAllocatedBytes = GC.GetTotalAllocatedBytes(precise: true) - verifyAllocatedStart;
+            var handlesAfterVerify = ReadHandleCount();
+            if (manifest.Entries.Count != expectedEntries) throw new IOException("来源复核后清单数量发生变化");
+
+            // 正常性能采样全部结束后，再复用夹具测取消，避免混入正常耗时与分配量。
+            var readCancellation = await MeasureManifestCancellationAsync(async token =>
+                _ = await SourceManifest.ReadAsync(tree, token).ConfigureAwait(false));
+            var verifyCancellation = await MeasureManifestCancellationAsync(token =>
+            {
+                manifest.Verify(token);
+                return Task.CompletedTask;
+            });
+
+            Console.WriteLine(JsonSerializer.Serialize(new
+            {
+                Sample = "manifest-proof-stress", Runtime = RuntimeInformation.FrameworkDescription,
+                OperatingSystem = RuntimeInformation.OSDescription, Files = fileCount, Directories = shardCount + 1,
+                Bytes = fileCount * payloadSize, FixtureCreationMs = creationMs,
+                Read = new { Milliseconds = readMs, AllocatedBytes = readAllocatedBytes, PeakWorkingSetBytes = readPeak },
+                Verify = new { Milliseconds = verifyMs, AllocatedBytes = verifyAllocatedBytes, PeakWorkingSetBytes = verifyPeak },
+                HandlesBeforeRead = handlesBeforeRead, HandlesAfterRead = handlesAfterRead,
+                HandlesAfterVerify = handlesAfterVerify, ExpectedEntries = expectedEntries,
+                ActualEntries = manifest.Entries.Count, VerifiedEntries = manifest.Entries.Count,
+                ReadCancellation = readCancellation, VerifyCancellation = verifyCancellation,
+                CorrectnessVerified = true
+            }));
+            manifest = null;
+            Directory.Delete(fixture, true);
+        }
+    }
+
+    // GPT-6：用真实7-Zip完成十万文件压缩、归档内测、来源证明和删除闭环。
+    private static async Task RunManifestDeleteProof(string root)
+    {
+        const int fileCount = 100_000;
+        const int shardCount = 100;
+        const int payloadSize = 96;
+        using var cancellation = new CancellationTokenSource();
+        ConsoleCancelEventHandler cancelHandler = (_, eventArgs) =>
+        {
+            eventArgs.Cancel = true;
+            cancellation.Cancel();
+        };
+        Console.CancelKeyPress += cancelHandler;
+        var fixture = Path.Combine(root, "manifest-delete-proof");
+        var tree = Path.Combine(fixture, "tree");
+        var archiveDirectory = Path.Combine(fixture, "archives");
+        Directory.CreateDirectory(tree);
+        Directory.CreateDirectory(archiveDirectory);
+        try
+        {
+            var shardPaths = Enumerable.Range(0, shardCount)
+                .Select(index => Path.Combine(tree, $"shard-{index:D3}")).ToArray();
+            foreach (var path in shardPaths) Directory.CreateDirectory(path);
+            var createClock = Stopwatch.StartNew();
+            await Parallel.ForEachAsync(Enumerable.Range(0, fileCount),
+                new ParallelOptions
+                {
+                    MaxDegreeOfParallelism = Math.Clamp(Environment.ProcessorCount, 2, 8),
+                    CancellationToken = cancellation.Token
+                },
+                async (index, token) =>
+                {
+                    var content = new byte[payloadSize];
+                    BitConverter.TryWriteBytes(content.AsSpan(), index);
+                    var shard = index % shardCount;
+                    await File.WriteAllBytesAsync(Path.Combine(shardPaths[shard], $"item-{index:D6}.bin"), content, token);
+                });
+            var fixtureCreationMs = createClock.Elapsed.TotalMilliseconds;
+            cancellation.Token.ThrowIfCancellationRequested();
+
+            var engine = new SevenZipArchiveEngine();
+            if (!await engine.IsAvailableAsync(cancellation.Token).ConfigureAwait(false))
+                throw new IOException("需要真实7-Zip才能完成十万成员归档验证");
+            var outputArchive = Path.Combine(archiveDirectory, "tree.7z");
+            var progress = new List<OperationProgressInfo>();
+            var logs = new CaptureLogger();
+            var service = new BatchOperationService(engine, new Noop(), logs);
+            logs.BeginOperation();
+            double operationMs;
+            long allocatedBytes;
+            long? operationPeakBytes;
+            OperationMeasurement processTreeIo;
+            try
+            {
+                var operationClock = Stopwatch.StartNew();
+                var allocationStart = GC.GetTotalAllocatedBytes(precise: true);
+                operationPeakBytes = await MeasurePeakWorkingSetAsync(async () =>
+                {
+                    await service.BatchCompressAsync([tree], new BatchOperationOptions
+                    {
+                        OutputPath = archiveDirectory, Extension = "7z", DeleteSourceAfter = true,
+                        ExistingFileMode = ExistingFileMode.Overwrite, CompressionLevel = CompressionLevel.Fastest,
+                        TestArchive = true
+                    }, new Sink(progress), cancellation.Token).ConfigureAwait(false);
+                }).ConfigureAwait(false);
+                operationMs = operationClock.Elapsed.TotalMilliseconds;
+                allocatedBytes = GC.GetTotalAllocatedBytes(precise: true) - allocationStart;
+            }
+            finally
+            {
+                // 即使取消或引擎异常，也停止进程树采样任务并释放句柄。
+                processTreeIo = logs.EndOperation();
+            }
+            var finalProgress = progress.LastOrDefault() ?? throw new IOException("压缩未报告最终进度");
+            if (finalProgress.SuccessCount != 1 || finalProgress.FailCount != 0 ||
+                finalProgress.PostProcessFailCount != 0 || Directory.Exists(tree) || !File.Exists(outputArchive))
+                throw new IOException($"十万成员压缩/验证/删除闭环失败：{finalProgress.Message}");
+            var expectedManifestEntries = fileCount + shardCount + 1;
+            var deletedManifestEntries = logs.Snapshot()
+                .Count(line => line.Contains("来源删除成员完成：", StringComparison.Ordinal));
+            if (deletedManifestEntries != expectedManifestEntries)
+                throw new IOException($"来源删除成员数量错误：预期 {expectedManifestEntries}，实际 {deletedManifestEntries}");
+            var archiveBytes = new FileInfo(outputArchive).Length;
+            if (archiveBytes <= 0) throw new IOException("归档测试通过状态下输出包为空");
+
+            Console.WriteLine(JsonSerializer.Serialize(new
+            {
+                Sample = "manifest-delete-proof", Runtime = RuntimeInformation.FrameworkDescription,
+                OperatingSystem = RuntimeInformation.OSDescription, ArchiveFormat = "7z", RealArchiveTest = true,
+                SourceFiles = fileCount, SourceDirectories = shardCount + 1, ExpectedManifestEntries = expectedManifestEntries,
+                VerifiedAndDeletedManifestEntries = deletedManifestEntries, SuccessfulItems = finalProgress.SuccessCount,
+                FailedItems = finalProgress.FailCount, PostProcessFailures = finalProgress.PostProcessFailCount,
+                SourceDeletedAfterProof = !Directory.Exists(tree), ArchiveExists = File.Exists(outputArchive),
+                ArchiveBytes = archiveBytes, FixtureCreationMilliseconds = fixtureCreationMs,
+                CompressionProofDeleteMilliseconds = operationMs, AllocatedBytes = allocatedBytes,
+                PeakWorkingSetBytes = operationPeakBytes, ProcessTreeIo = processTreeIo,
+                Phases = logs.PhaseResourceSnapshot(), CorrectnessVerified = true
+            }));
+        }
+        finally
+        {
+            Console.CancelKeyPress -= cancelHandler;
+            // 夹具完全隔离且由本模式生成，失败或取消也清理归档、来源和残留工作目录。
+            if (Directory.Exists(fixture)) Directory.Delete(fixture, recursive: true);
+        }
+    }
+
+    // GPT-6：使用隔离登记目录测量后台清理依赖的同步扫描成本与租约保留规则。
+    private static async Task RunWorkspaceLeaseStress(string root)
+    {
+        foreach (var lockCount in new[] { 0, 1_000, 10_000 })
+        {
+            var syncFixture = await CreateLeaseStressFixtureAsync(
+                Path.Combine(root, $"lease-sweep-sync-{lockCount}"), lockCount);
+            double scanMs;
+            long allocatedBytes;
+            long? peakBytes;
+            int? handlesBefore;
+            int? handlesAfter;
+            int remaining;
+            int expectedRemaining;
+            try
+            {
+                CollectGarbageForMeasurement();
+                var allocatedStart = GC.GetTotalAllocatedBytes(precise: true);
+                handlesBefore = ReadHandleCount();
+                var clock = Stopwatch.StartNew();
+                peakBytes = await MeasurePeakWorkingSetAsync(() =>
+                {
+                    var reclaimed = WorkspaceLease.Sweep(syncFixture.Registry, CancellationToken.None);
+                    if (reclaimed != syncFixture.OrphanEmpty)
+                        throw new IOException($"空租约回收数量错误：预期 {syncFixture.OrphanEmpty}，实际 {reclaimed}");
+                    return Task.CompletedTask;
+                });
+                scanMs = clock.Elapsed.TotalMilliseconds;
+                allocatedBytes = GC.GetTotalAllocatedBytes(precise: true) - allocatedStart;
+                remaining = Directory.EnumerateFiles(syncFixture.Registry, "workspace-*.json.lock").Count();
+                expectedRemaining = syncFixture.RegisteredLockCount + syncFixture.Nonempty + syncFixture.InvalidName;
+                if (remaining != expectedRemaining)
+                    throw new IOException($"剩余租约数量错误：预期 {expectedRemaining}，实际 {remaining}");
+                handlesAfter = ReadHandleCount();
+            }
+            finally
+            {
+                syncFixture.Dispose();
+            }
+
+            var backgroundFixture = await CreateLeaseStressFixtureAsync(
+                Path.Combine(root, $"lease-sweep-background-{lockCount}"), lockCount);
+            double sweepOnceCallMs;
+            double sweepOnceCompletionMs;
+            int sweepOnceReclaimed;
+            int sweepOnceRemaining;
+            try
+            {
+                var totalClock = Stopwatch.StartNew();
+                var callClock = Stopwatch.StartNew();
+                var sweepTask = WorkspaceLease.SweepOnce(backgroundFixture.Registry, _ => { }, CancellationToken.None);
+                sweepOnceCallMs = callClock.Elapsed.TotalMilliseconds;
+                await sweepTask.ConfigureAwait(false);
+                sweepOnceCompletionMs = totalClock.Elapsed.TotalMilliseconds;
+                sweepOnceRemaining = Directory.EnumerateFiles(backgroundFixture.Registry, "workspace-*.json.lock").Count();
+                sweepOnceReclaimed = backgroundFixture.LockFiles - sweepOnceRemaining;
+                var backgroundExpectedRemaining = backgroundFixture.RegisteredLockCount +
+                    backgroundFixture.Nonempty + backgroundFixture.InvalidName;
+                if (sweepOnceReclaimed != backgroundFixture.OrphanEmpty || sweepOnceRemaining != backgroundExpectedRemaining)
+                    throw new IOException($"后台租约清理结果错误：回收 {sweepOnceReclaimed}/{backgroundFixture.OrphanEmpty}，剩余 {sweepOnceRemaining}/{backgroundExpectedRemaining}");
+            }
+            finally
+            {
+                backgroundFixture.Dispose();
+            }
+
+            Console.WriteLine(JsonSerializer.Serialize(new
+            {
+                Sample = "workspace-lease-stress", Runtime = RuntimeInformation.FrameworkDescription,
+                OperatingSystem = RuntimeInformation.OSDescription, LockFiles = lockCount,
+                OrphanEmpty = syncFixture.OrphanEmpty, RegisteredEmpty = syncFixture.RegisteredEmpty,
+                ActiveLeaseHeld = syncFixture.ActiveLeaseHeld, Nonempty = syncFixture.Nonempty,
+                InvalidName = syncFixture.InvalidName, Reclaimed = syncFixture.OrphanEmpty, Remaining = remaining,
+                ExpectedReclaimed = syncFixture.OrphanEmpty, ExpectedRemaining = expectedRemaining,
+                SweepMilliseconds = scanMs, AllocatedBytes = allocatedBytes, PeakWorkingSetBytes = peakBytes,
+                HandlesBefore = handlesBefore, HandlesAfter = handlesAfter,
+                SweepOnceStartCallMilliseconds = sweepOnceCallMs,
+                SweepOnceCompletionMilliseconds = sweepOnceCompletionMs,
+                SweepOnceReclaimed = sweepOnceReclaimed, SweepOnceRemaining = sweepOnceRemaining,
+                CorrectnessVerified = true
+            }));
+        }
+    }
+
+    private static async Task<LeaseStressFixture> CreateLeaseStressFixtureAsync(string registry, int lockCount)
+    {
+        Directory.CreateDirectory(registry);
+        WorkspaceLease? activeLease = null;
+        try
+        {
+            var orphanEmpty = lockCount * 7 / 10;
+            var registeredLockCount = lockCount / 10;
+            var nonempty = lockCount / 10;
+            var invalidName = lockCount - orphanEmpty - registeredLockCount - nonempty;
+            var activeLeaseHeld = lockCount == 0 ? 0 : 1;
+            var registeredEmpty = registeredLockCount - activeLeaseHeld;
+            if (activeLeaseHeld != 0)
+            {
+                var registration = Path.Combine(registry, $"workspace-{Guid.NewGuid():N}.json");
+                activeLease = new WorkspaceLease(registration, create: true);
+                await File.WriteAllTextAsync(registration, "active registration");
+            }
+
+            for (var index = 0; index < orphanEmpty; index++)
+                await File.WriteAllBytesAsync(Path.Combine(registry, $"workspace-{Guid.NewGuid():N}.json.lock"), []);
+            for (var index = 0; index < registeredEmpty; index++)
+            {
+                var registration = Path.Combine(registry, $"workspace-{Guid.NewGuid():N}.json");
+                await File.WriteAllTextAsync(registration, "registered");
+                await File.WriteAllBytesAsync(registration + ".lock", []);
+            }
+            for (var index = 0; index < nonempty; index++)
+                await File.WriteAllTextAsync(Path.Combine(registry, $"workspace-{Guid.NewGuid():N}.json.lock"), "occupied");
+            for (var index = 0; index < invalidName; index++)
+                await File.WriteAllBytesAsync(Path.Combine(registry, $"workspace-invalid-{index:D6}.json.lock"), []);
+
+            var createdLockCount = Directory.EnumerateFiles(registry, "*.lock").Count();
+            if (createdLockCount != lockCount)
+                throw new IOException($"测试夹具锁文件数量错误：预期 {lockCount}，实际 {createdLockCount}");
+            return new LeaseStressFixture(registry, activeLease, lockCount, orphanEmpty, registeredLockCount,
+                registeredEmpty, activeLeaseHeld, nonempty, invalidName);
+        }
+        catch
+        {
+            try { activeLease?.Dispose(); }
+            finally { Directory.Delete(registry, true); }
+            throw;
+        }
+    }
+
+    private static void CollectGarbageForMeasurement()
+    {
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        GC.Collect();
+    }
+
+    private static int? ReadHandleCount()
+    {
+        try
+        {
+            using var process = Process.GetCurrentProcess();
+            return process.HandleCount;
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or NotSupportedException or
+            System.ComponentModel.Win32Exception or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
+
+    private sealed record LeaseStressFixture(string Registry, WorkspaceLease? ActiveLease, int LockFiles,
+        int OrphanEmpty, int RegisteredLockCount, int RegisteredEmpty, int ActiveLeaseHeld, int Nonempty, int InvalidName)
+        : IDisposable
+    {
+        public void Dispose()
+        {
+            try { ActiveLease?.Dispose(); }
+            finally { Directory.Delete(Registry, true); }
         }
     }
 
@@ -393,16 +745,20 @@ internal static class Program
         private readonly object _gate = new();
         private readonly List<string> _lines = [];
         private readonly List<PhaseIoSample> _phaseIo = [];
+        private readonly List<PhaseResourceSample> _phaseResources = [];
         private ProcessTreeIoMonitor? _monitor;
         private ProcessTreeSnapshot _ioStart = new(0, 0, 0);
         private ProcessTreeSnapshot _lastPhaseIo = new(0, 0, 0);
+        private long _lastPhaseAllocatedBytes;
 
         public void BeginOperation()
         {
             ProcessTreeIoMonitor? old;
             lock (_gate)
             {
-                _lines.Clear(); _phaseIo.Clear(); old = _monitor; _monitor = new ProcessTreeIoMonitor();
+                _lines.Clear(); _phaseIo.Clear(); _phaseResources.Clear();
+                _lastPhaseAllocatedBytes = GC.GetTotalAllocatedBytes(precise: true);
+                old = _monitor; _monitor = new ProcessTreeIoMonitor();
                 _ioStart = _monitor.Snapshot(); _lastPhaseIo = _ioStart;
             }
             old?.Dispose();
@@ -425,6 +781,8 @@ internal static class Program
 
         public string[] Snapshot() { lock (_gate) return _lines.ToArray(); }
         public PhaseIoSample[] PhaseIoSnapshot() { lock (_gate) return _phaseIo.ToArray(); }
+        public PhaseResourceSample[] PhaseResourceSnapshot()
+        { lock (_gate) return _phaseResources.ToArray(); }
         public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
         public bool IsEnabled(LogLevel level) => true;
         public void Log<TState>(LogLevel level, EventId id, TState state, Exception? ex, Func<TState, Exception?, string> format)
@@ -441,6 +799,9 @@ internal static class Program
                     _phaseIo.Add(new(name, current.Subtract(_lastPhaseIo), current.WorkingSetBytes,
                         Process.GetCurrentProcess().WorkingSet64, GC.GetTotalMemory(false)));
                     _lastPhaseIo = current;
+                    var allocated = GC.GetTotalAllocatedBytes(precise: true);
+                    _phaseResources.Add(PhaseResourceSample.Parse(message, Math.Max(0, allocated - _lastPhaseAllocatedBytes)));
+                    _lastPhaseAllocatedBytes = allocated;
                 }
             }
         }
@@ -583,6 +944,33 @@ internal static class Program
     private sealed record OperationMeasurement(IoDelta IoBytes, long? PeakWorkingSetBytes);
     private sealed record PhaseIoSample(string? Phase, IoDelta IoBytes, long ProcessTreeWorkingSetBytes,
         long ApplicationWorkingSetBytes, long ManagedHeapBytes);
+    private sealed record PhaseResourceSample(string? Phase, double? ElapsedMilliseconds,
+        long? HandlesStart, long? HandlesEnd, long? WorkingSetStartBytes, long? WorkingSetEndBytes,
+        long AllocatedBytesSincePreviousPhaseBoundary)
+    {
+        internal static PhaseResourceSample Parse(string line, long allocatedBytes)
+        {
+            var fields = line.Split(' ', StringSplitOptions.RemoveEmptyEntries)
+                .Select(field => field.Split('=', 2))
+                .Where(pair => pair.Length == 2)
+                .ToDictionary(pair => pair[0], pair => pair[1], StringComparer.Ordinal);
+            return new(
+                fields.GetValueOrDefault("name"),
+                TryParseDouble(fields.GetValueOrDefault("elapsed_ms")),
+                TryParseLong(fields.GetValueOrDefault("handles_start")),
+                TryParseLong(fields.GetValueOrDefault("handles_end")),
+                TryParseLong(fields.GetValueOrDefault("working_set_bytes_start")),
+                TryParseLong(fields.GetValueOrDefault("working_set_bytes_end")),
+                allocatedBytes);
+        }
+
+        private static double? TryParseDouble(string? value) =>
+            double.TryParse(value, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var parsed)
+                ? parsed : null;
+        private static long? TryParseLong(string? value) =>
+            long.TryParse(value, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var parsed)
+                ? parsed : null;
+    }
     private sealed class Noop : ISystemIntegration
     {
         public Task OpenFolderAsync(string path) => Task.CompletedTask;

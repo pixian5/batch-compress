@@ -25,6 +25,12 @@ wait "$probe"
 echo "=== host-result.json"
 cat "$out/host-result.json"
 echo
+echo "=== state.json after menu hide/show"
+cat "$out/state.json"
+echo
+echo "=== exit-requested.json"
+cat "$out/exit-requested.json"
+echo
 echo "=== result.json"
 cat "$out/result.json"
 echo

@@ -4,6 +4,37 @@ using BatchCompress.Avalonia.Core.Services;
 
 internal static partial class Program
 {
+    private static Task TestPooledContentHash()
+    {
+        foreach (var length in new[] { 0, 37, 81920, 250_123 })
+        {
+            var content = new byte[length];
+            new Random(length + 1).NextBytes(content);
+            using var stream = new MemoryStream(content, writable: false);
+            AssertEqual(Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(content)),
+                ExtractionContentProof.Hash(stream, CancellationToken.None));
+        }
+
+        using var cancellation = new CancellationTokenSource();
+        using var cancellingStream = new CancellingReadStream(new byte[1024], cancellation);
+        AssertThrows<OperationCanceledException>(() => ExtractionContentProof.Hash(cancellingStream, cancellation.Token));
+        using var cancelled = new CancellationTokenSource();
+        cancelled.Cancel();
+        using var empty = new MemoryStream([], writable: false);
+        AssertThrows<OperationCanceledException>(() => ExtractionContentProof.Hash(empty, cancelled.Token));
+        return Task.CompletedTask;
+    }
+
+    private sealed class CancellingReadStream(byte[] content, CancellationTokenSource cancellation) : MemoryStream(content, writable: false)
+    {
+        public override int Read(byte[] buffer, int offset, int count)
+        {
+            var read = base.Read(buffer, offset, count);
+            cancellation.Cancel();
+            return read;
+        }
+    }
+
     // 真实归档删除首个成员后取消。剩余成员仍在原处，归档能恢复所有文件。
     private static async Task TestDirectDeleteCancellation()
     {

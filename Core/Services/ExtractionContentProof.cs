@@ -1,4 +1,5 @@
 using System;
+using System.Buffers;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -64,10 +65,27 @@ internal sealed class ExtractionContentProof
 
     internal static string Hash(Stream stream, CancellationToken token)
     {
+        token.ThrowIfCancellationRequested();
         using var digest = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-        var buffer = new byte[81920];
-        int count;
-        while ((count = stream.Read(buffer)) > 0) { token.ThrowIfCancellationRequested(); digest.AppendData(buffer, 0, count); }
-        return Convert.ToHexString(digest.GetHashAndReset());
+        // 复用固定大小缓冲区，避免大目录逐文件校验时反复分配 80 KiB 数组。
+        var buffer = ArrayPool<byte>.Shared.Rent(81920);
+        var used = 0;
+        try
+        {
+            int count;
+            while ((count = stream.Read(buffer, 0, 81920)) > 0)
+            {
+                used = Math.Max(used, count);
+                token.ThrowIfCancellationRequested();
+                digest.AppendData(buffer, 0, count);
+            }
+            return Convert.ToHexString(digest.GetHashAndReset());
+        }
+        finally
+        {
+            // 归还共享缓冲池前清除已读取的最大范围，取消路径也会执行。
+            CryptographicOperations.ZeroMemory(buffer.AsSpan(0, used));
+            ArrayPool<byte>.Shared.Return(buffer);
+        }
     }
 }

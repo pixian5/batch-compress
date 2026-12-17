@@ -79,6 +79,74 @@ internal static partial class Program
             using var cancellation = new CancellationTokenSource();
             cancellation.Cancel();
             AssertThrows<OperationCanceledException>(() => WorkspaceLease.SweepOnce(root, messages.Add, cancellation.Token));
+
+            // 扫描失败仅记录一次，保持进程内单次语义；日志接收方异常不能泄漏。
+            var missingRegistry = Path.Combine(root, "missing-registry");
+            var errors = new List<string>();
+            var failedSweep = WorkspaceLease.SweepOnce(missingRegistry, errors.Add, CancellationToken.None);
+            await failedSweep.WaitAsync(TimeSpan.FromSeconds(20));
+            Assert(errors.Count == 1 && errors[0].Contains("扫描未完成", StringComparison.Ordinal),
+                "扫描异常应记录且任务正常收尾");
+            Directory.CreateDirectory(missingRegistry);
+            var orphan = Path.Combine(missingRegistry, $"workspace-{Guid.NewGuid():N}.json.lock");
+            File.WriteAllBytes(orphan, []);
+            Assert(ReferenceEquals(failedSweep, WorkspaceLease.SweepOnce(missingRegistry, errors.Add, CancellationToken.None)),
+                "失败后同一进程不自动重试扫描");
+            Assert(File.Exists(orphan), "后续请求不得隐式启动第二次扫描");
+            await WorkspaceLease.SweepOnce(Path.Combine(root, "throwing-log"),
+                _ => throw new IOException("模拟日志异常"), CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(20));
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
+    private static async Task TestWorkspaceLeaseSweepSingleFlight()
+    {
+        var root = CreateBoundaryRoot();
+        try
+        {
+            const int callerCount = 16;
+            using var barrier = new Barrier(callerCount);
+            var sweepStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var allowSweepToFinish = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var starts = 0;
+            var key = Path.Combine(root, "single-flight-registry");
+
+            Task<Task> RunCaller() => Task.Factory.StartNew(() =>
+            {
+                Assert(barrier.SignalAndWait(TimeSpan.FromSeconds(10)), "并发扫描调用者应同时到达屏障");
+                return WorkspaceLease.RunSweepOnce(key, () =>
+                {
+                    Interlocked.Increment(ref starts);
+                    sweepStarted.TrySetResult();
+                    return allowSweepToFinish.Task;
+                }, CancellationToken.None);
+            }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+
+            var callers = Enumerable.Range(0, callerCount).Select(_ => RunCaller()).ToArray();
+            var returnedTasks = await Task.WhenAll(callers).WaitAsync(TimeSpan.FromSeconds(20));
+            await sweepStarted.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            Assert(starts == 1, "同时首次调用只能启动一个清理任务");
+            Assert(returnedTasks.All(task => ReferenceEquals(task, returnedTasks[0])), "所有调用者应共享同一个清理任务");
+
+            allowSweepToFinish.TrySetResult();
+            await returnedTasks[0].WaitAsync(TimeSpan.FromSeconds(10));
+            var laterTask = WorkspaceLease.RunSweepOnce(key, () =>
+            {
+                Interlocked.Increment(ref starts);
+                return Task.CompletedTask;
+            }, CancellationToken.None);
+            Assert(ReferenceEquals(returnedTasks[0], laterTask), "同一登记目录仍保持进程内只清理一次");
+            Assert(starts == 1, "扫描完成后不得重复启动清理任务");
+
+            using var cancellation = new CancellationTokenSource();
+            cancellation.Cancel();
+            AssertThrows<OperationCanceledException>(() => WorkspaceLease.RunSweepOnce(
+                Path.Combine(root, "cancelled-registry"), () =>
+                {
+                    Interlocked.Increment(ref starts);
+                    return Task.CompletedTask;
+                }, cancellation.Token));
+            Assert(starts == 1, "调用方取消时不得创建后台扫描");
         }
         finally { Directory.Delete(root, true); }
     }
@@ -180,6 +248,90 @@ internal static partial class Program
         {
             return 7;
         }
+    }
+
+    private static async Task TestWorkspaceLeaseConcurrentSweepProcesses()
+    {
+        var root = CreateBoundaryRoot();
+        var workers = new List<Process>();
+        try
+        {
+            var orphan = Path.Combine(root, $"workspace-{Guid.NewGuid():N}.json.lock");
+            File.WriteAllBytes(orphan, []);
+            var registered = Path.Combine(root, $"workspace-{Guid.NewGuid():N}.json");
+            File.WriteAllText(registered, "active registration");
+            File.WriteAllBytes(registered + ".lock", []);
+            var activeReference = Path.Combine(root, $"workspace-{Guid.NewGuid():N}.json");
+            File.WriteAllText(activeReference, "active owner");
+            using var activeLease = new WorkspaceLease(activeReference, create: true);
+            var startSignal = Path.Combine(root, "start-sweep");
+            var readyFiles = new string[2];
+            var resultFiles = new string[2];
+            for (var index = 0; index < 2; index++)
+            {
+                readyFiles[index] = Path.Combine(root, $"sweep-ready-{index}");
+                resultFiles[index] = Path.Combine(root, $"sweep-result-{index}");
+                var start = new ProcessStartInfo(Environment.ProcessPath!) { UseShellExecute = false, CreateNoWindow = true };
+                if (Path.GetFileNameWithoutExtension(start.FileName).Equals("dotnet", StringComparison.OrdinalIgnoreCase))
+                    start.ArgumentList.Add(typeof(Program).Assembly.Location);
+                start.ArgumentList.Add("--workspace-lease-sweep-worker");
+                start.ArgumentList.Add(root);
+                start.ArgumentList.Add(readyFiles[index]);
+                start.ArgumentList.Add(startSignal);
+                start.ArgumentList.Add(resultFiles[index]);
+                workers.Add(Process.Start(start) ?? throw new IOException("无法启动租约扫描子进程"));
+            }
+
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+            while (readyFiles.Any(path => !File.Exists(path)))
+            {
+                timeout.Token.ThrowIfCancellationRequested();
+                if (workers.Any(worker => worker.HasExited))
+                    throw new InvalidOperationException("租约扫描子进程未能到达同步点");
+                await Task.Delay(10, timeout.Token);
+            }
+            File.WriteAllText(startSignal, "go");
+            await Task.WhenAll(workers.Select(worker => worker.WaitForExitAsync().WaitAsync(timeout.Token)));
+            Assert(workers.All(worker => worker.ExitCode == 0), "两个扫描子进程都应正常完成");
+            var reclaimed = resultFiles.Sum(path => int.Parse(File.ReadAllText(path)));
+            Assert(reclaimed == 1, "竞争扫描只能有一个进程回收无主空租约");
+            Assert(!File.Exists(orphan), "无主空租约应被回收");
+            Assert(File.Exists(registered + ".lock"), "仍有登记的空租约必须保留");
+            Assert(File.Exists(activeReference + ".lock"), "活动持有者的租约必须保留");
+
+            activeLease.Dispose();
+            File.Delete(activeReference);
+            AssertEqual(1, WorkspaceLease.Sweep(root, CancellationToken.None));
+            Assert(!File.Exists(activeReference + ".lock"), "活动登记删除后可回收无主租约");
+        }
+        finally
+        {
+            foreach (var worker in workers)
+            {
+                if (!worker.HasExited)
+                {
+                    worker.Kill(true);
+                    worker.WaitForExit();
+                }
+                worker.Dispose();
+            }
+            Directory.Delete(root, true);
+        }
+    }
+
+    private static int ExerciseWorkspaceLeaseSweepWorker(string registry, string ready, string startSignal, string result)
+    {
+        File.WriteAllText(ready, Environment.ProcessId.ToString());
+        var deadline = Stopwatch.StartNew();
+        while (!File.Exists(startSignal))
+        {
+            if (deadline.Elapsed > TimeSpan.FromSeconds(20)) return 8;
+            Thread.Sleep(5);
+        }
+
+        var reclaimed = WorkspaceLease.Sweep(registry, CancellationToken.None);
+        File.WriteAllText(result, reclaimed.ToString());
+        return 0;
     }
 
     private static async Task TestLegacyWorkspaceProtection()

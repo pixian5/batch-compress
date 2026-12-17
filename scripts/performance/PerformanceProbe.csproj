@@ -8,6 +8,7 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="Program.cs" />
+    <Compile Include="Program.Cancellation.cs" />
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
     <Compile Include="$(SourceRoot)/Core/**/*.cs" Exclude="$(SourceRoot)/Core/Services/SystemIntegrationService.cs" />
     <Compile Include="$(SourceRoot)/Localization/*.cs" />

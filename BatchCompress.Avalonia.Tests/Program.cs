@@ -33,6 +33,8 @@ internal static partial class Program
             return ExerciseWorkspaceCrash(workspaceFixture, workspaceKind);
         if (args is ["--workspace-lease-race-worker", var registration, var ready, var startSignal, var winnerSignal, var finishSignal])
             return ExerciseWorkspaceLeaseRaceWorker(registration, ready, startSignal, winnerSignal, finishSignal);
+        if (args is ["--workspace-lease-sweep-worker", var registry, var readySweep, var startSweep, var resultSweep])
+            return ExerciseWorkspaceLeaseSweepWorker(registry, readySweep, startSweep, resultSweep);
 
         var tests = new (string Name, Func<Task> Run)[]
         {
@@ -224,6 +226,7 @@ internal static partial class Program
             ("压缩卷组切换与更新限制", TestCompressionVolumeChangesAndLimits),
             ("压缩恢复范围与进程中断", TestCompressionRecoveryScopeAndCrash),
             ("分卷预检提示范围与命令行输出", TestVolumePreflightNotice),
+            ("真实分卷截断等长损坏缺卷及取消保留来源与旧输出", TestTruncatedRealVolumeKeepsSourcesAndOutput),
             ("预检索引性能与及时取消", TestPreflightIndexesAndCancellation),
             ("预检索引保留原有碰撞规则", TestPreflightIndexPreservesCollisionRules),
             ("直读来源并保护修改及丢失产物", TestDirectInputPostProcessing),
@@ -235,7 +238,9 @@ internal static partial class Program
             ("恢复管理范围与活动保护", TestRecoveryManagementSafety),
             ("工作区空租约清理与接管保护", TestWorkspaceLeaseCleanup),
             ("后台空租约扫描与单次任务", TestWorkspaceLeaseBackgroundSweep),
+            ("并发首次请求共享唯一后台清理任务", TestWorkspaceLeaseSweepSingleFlight),
             ("跨进程同时争抢工作区租约", TestWorkspaceLeaseCrossProcessContention),
+            ("跨进程并发扫描只回收无主空租约", TestWorkspaceLeaseConcurrentSweepProcesses),
             ("旧版来源恢复登记只读保留", TestLegacyWorkspaceProtection),
             ("解压后处理逐成员发布证明", TestExtractionPostProcessContentProof),
             ("解压后来源替换与输出变化保护", TestExtractionPostProcessChangedPaths),
@@ -249,6 +254,7 @@ internal static partial class Program
             ("直接删除失败只报告实际出错路径", TestDirectDeleteFailure),
             ("权限清单只读输入和成员严格匹配", TestDirectWimManifest),
             ("目录及子项逐个核对后关闭文件", TestDirectHandles),
+            ("SHA-256复用缓冲且保持取消语义", TestPooledContentHash),
             ("只读工作区与链接清理边界", TestPrivateWorkspaceCleanupBoundaries),
             ("完整数据流权限与扩展属性往返", TestFullDataRoundTrip),
             ("Linux只读文件和目录扩展属性往返与冲突清理", TestLinuxReadonlyMetadata),

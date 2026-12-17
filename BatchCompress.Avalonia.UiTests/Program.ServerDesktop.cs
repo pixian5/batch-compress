@@ -146,12 +146,12 @@ internal static partial class Program
                     };
                     var menu = new NativeMenu();
                     var toggle = new NativeMenuItem("显示/隐藏");
-                    toggle.Click += (_, _) => Toggle();
+                    toggle.Click += (_, _) => Toggle("menu-toggle");
                     var exit = new NativeMenuItem("退出");
-                    exit.Click += (_, _) => desktop.Shutdown(0);
+                    exit.Click += (_, _) => RequestMenuExit();
                     menu.Items.Add(toggle); menu.Items.Add(exit);
                     _tray.Menu = menu;
-                    _tray.Clicked += (_, _) => Toggle();
+                    _tray.Clicked += (_, _) => Toggle("tray-activate");
                     TrayIcon.SetIcons(this, new TrayIcons { _tray });
                     File.WriteAllText(Path.Combine(_nativeRoot, "ready.json"), JsonSerializer.Serialize(new
                     {
@@ -159,12 +159,15 @@ internal static partial class Program
                         Platform = RuntimeInformation.OSDescription, Architecture = RuntimeInformation.OSArchitecture.ToString()
                     }));
                     var limit = DateTime.UtcNow.AddMinutes(3);
-                    while (!File.Exists(Path.Combine(_nativeRoot, "close")) && DateTime.UtcNow < limit) await Task.Delay(100);
+                    var exitRequestedPath = Path.Combine(_nativeRoot, "exit-requested.json");
+                    while (!File.Exists(Path.Combine(_nativeRoot, "close")) && !File.Exists(exitRequestedPath) && DateTime.UtcNow < limit)
+                        await Task.Delay(100);
                     _window.Close();
                     // 结果必须来自真实托盘激活次数，窗口存活本身不算通过。
                     var statePath = Path.Combine(_nativeRoot, "state.json");
                     var clicks = 0;
                     var lastVisible = false;
+                    var exitRequested = File.Exists(exitRequestedPath);
                     if (File.Exists(statePath))
                     {
                         using var state = JsonDocument.Parse(File.ReadAllText(statePath));
@@ -173,22 +176,31 @@ internal static partial class Program
                     }
                     File.WriteAllText(Path.Combine(_nativeRoot, "result.json"), JsonSerializer.Serialize(new
                     {
-                        Passed = clicks >= 2 && lastVisible, Clicks = clicks, LastVisible = lastVisible, InputInjected = false
+                        Passed = clicks >= 4 && lastVisible && exitRequested, Clicks = clicks, LastVisible = lastVisible,
+                        MenuExitRequested = exitRequested, InputInjected = false
                     }));
-                    desktop.Shutdown(clicks >= 2 && lastVisible ? 0 : 1);
+                    desktop.Shutdown(clicks >= 4 && lastVisible && exitRequested ? 0 : 1);
                 }
                 catch (Exception ex) { File.WriteAllText(Path.Combine(_nativeRoot, "error.txt"), ex.ToString()); desktop.Shutdown(1); }
             });
         }
 
-        private void Toggle()
+        private void Toggle(string source)
         {
             if (_window is null) return;
             if (_window.IsVisible) _window.Hide(); else _window.Show();
             _clicks++;
             File.WriteAllText(Path.Combine(_nativeRoot, "state.json"), JsonSerializer.Serialize(new
             {
-                Visible = _window.IsVisible, Clicks = _clicks, Time = DateTime.UtcNow
+                Visible = _window.IsVisible, Clicks = _clicks, Source = source, Time = DateTime.UtcNow
+            }));
+        }
+
+        private void RequestMenuExit()
+        {
+            File.WriteAllText(Path.Combine(_nativeRoot, "exit-requested.json"), JsonSerializer.Serialize(new
+            {
+                Source = "menu-exit", Visible = _window?.IsVisible ?? false, Clicks = _clicks, Time = DateTime.UtcNow
             }));
         }
     }
@@ -234,6 +246,14 @@ internal static partial class Program
         var serviceMatchesProbe = service.StartsWith(expectedPrefix, StringComparison.Ordinal);
         Check(serviceMatchesProbe, $"注册的托盘服务应来自探针进程：{service}");
 
+        var menuPath = await GetTrayMenuObjectPathAsync(connection, service);
+        var layout = await GetTrayMenuLayoutAsync(connection, service, menuPath);
+        var menuItems = FlattenTrayMenu(layout.Root).ToArray();
+        var toggleItem = menuItems.Single(item => item.Label == "显示/隐藏");
+        var exitItem = menuItems.Single(item => item.Label == "退出");
+        Check(toggleItem.Visible && toggleItem.Enabled, "D-Bus 菜单应公开可见且可用的“显示/隐藏”项");
+        Check(exitItem.Visible && exitItem.Enabled, "D-Bus 菜单应公开可见且可用的“退出”项");
+
         await ActivateTrayAsync(connection, service);
         var hidden = await WaitForTrayStateAsync(root, false, 1, TimeSpan.FromSeconds(20));
         await ActivateTrayAsync(connection, service);
@@ -241,31 +261,144 @@ internal static partial class Program
         Check(!hidden.Visible && hidden.Clicks == 1, "第一次托盘激活应隐藏窗口");
         Check(shown.Visible && shown.Clicks >= 2, "第二次托盘激活应恢复窗口");
 
+        // 通过 StatusNotifierItem 暴露的 dbusmenu 对象调用真实菜单事件，并检查窗口状态文件。
+        await SendTrayMenuClickedAsync(connection, service, menuPath, toggleItem.Id);
+        var menuHidden = await WaitForTrayStateAsync(root, false, 3, TimeSpan.FromSeconds(20));
+        await SendTrayMenuClickedAsync(connection, service, menuPath, toggleItem.Id);
+        var menuShown = await WaitForTrayStateAsync(root, true, 4, TimeSpan.FromSeconds(20));
+        Check(!menuHidden.Visible && menuHidden.Clicks == 3 && menuHidden.Source == "menu-toggle", "菜单“显示/隐藏”第一次应隐藏窗口");
+        Check(menuShown.Visible && menuShown.Clicks >= 4 && menuShown.Source == "menu-toggle", "菜单“显示/隐藏”第二次应恢复窗口");
+
+        await SendTrayMenuClickedAsync(connection, service, menuPath, exitItem.Id);
+        var exitRequested = await WaitForMenuExitAsync(root, TimeSpan.FromSeconds(20));
+        var probeResult = await WaitForTrayProbeResultAsync(root, TimeSpan.FromSeconds(20));
+        Check(exitRequested.Source == "menu-exit" && exitRequested.Visible && exitRequested.Clicks >= 4, "菜单“退出”应触发探针退出请求");
+        Check(probeResult.Passed && probeResult.MenuExitRequested, "托盘探针应通过菜单退出并写入通过结果");
+
         var result = new
         {
             WatcherName = "org.kde.StatusNotifierWatcher", RegisteredService = service,
             ProbeProcessId = probeProcessId, ServiceMatchesProbe = serviceMatchesProbe,
+            MenuPath = menuPath, MenuRevision = layout.Revision,
+            MenuItems = menuItems.Select(item => new { item.Id, item.Label, item.Visible, item.Enabled }).ToArray(),
             HideObserved = !hidden.Visible, ShowObserved = shown.Visible, Clicks = shown.Clicks,
-            InputInjected = false, Passed = true
+            MenuHideObserved = !menuHidden.Visible, MenuShowObserved = menuShown.Visible,
+            MenuClicks = menuShown.Clicks, MenuExitObserved = exitRequested.Source == "menu-exit",
+            ProbeResult = probeResult, InputInjected = false, Passed = true
         };
         await File.WriteAllTextAsync(Path.Combine(root, "host-result.json"), JsonSerializer.Serialize(result));
-        await File.WriteAllTextAsync(Path.Combine(root, "close"), "done");
-        Console.WriteLine("PASS 托盘D-Bus注册与两次激活：" + JsonSerializer.Serialize(result));
+        Console.WriteLine("PASS 托盘D-Bus注册、菜单显隐与菜单退出：" + JsonSerializer.Serialize(result));
         return 0;
     }
 
-    private static Task ActivateTrayAsync(DBusConnection connection, string service)
+    private static Task<VariantValue> ReadTrayMenuPropertyAsync(DBusConnection connection, string service)
     {
-        // 宿主按 StatusNotifierItem 规范调用 Activate，不注入鼠标键盘事件。
-        // MessageWriter 是仅同步使用的 ref struct（引用结构），不能跨 await 保留。
         using var writer = connection.GetMessageWriter();
-        writer.WriteMethodCallHeader(service, "/StatusNotifierItem", "org.kde.StatusNotifierItem", "Activate", "ii");
+        writer.WriteMethodCallHeader(service, "/StatusNotifierItem", "org.freedesktop.DBus.Properties", "Get", "ss");
+        writer.WriteString("org.kde.StatusNotifierItem");
+        writer.WriteString("Menu");
+        return connection.CallMethodAsync(writer.CreateMessage(), ReadSingleVariant);
+    }
+
+    private static VariantValue ReadSingleVariant(Message message, object? state)
+    {
+        var reader = message.GetBodyReader();
+        return reader.ReadVariantValue();
+    }
+
+    private static async Task<string> GetTrayMenuObjectPathAsync(DBusConnection connection, string service)
+    {
+        var value = UnwrapVariant(await ReadTrayMenuPropertyAsync(connection, service));
+        Check(value.Type == VariantValueType.ObjectPath, $"托盘 Menu 属性应为对象路径，实际为 {value.Type}");
+        var menuPath = value.GetObjectPathAsString();
+        Check(menuPath.StartsWith("/", StringComparison.Ordinal), $"托盘 Menu 对象路径无效：{menuPath}");
+        return menuPath;
+    }
+
+    private static Task<TrayMenuLayout> GetTrayMenuLayoutAsync(DBusConnection connection, string service, string menuPath)
+    {
+        using var writer = connection.GetMessageWriter();
+        writer.WriteMethodCallHeader(service, menuPath, "com.canonical.dbusmenu", "GetLayout", "iias");
         writer.WriteInt32(0);
-        writer.WriteInt32(0);
+        writer.WriteInt32(-1);
+        writer.WriteArray(Array.Empty<string>());
+        return connection.CallMethodAsync(writer.CreateMessage(), ReadTrayMenuLayout);
+    }
+
+    private static TrayMenuLayout ReadTrayMenuLayout(Message message, object? state)
+    {
+        var reader = message.GetBodyReader();
+        var revision = reader.ReadUInt32();
+        var root = ReadTrayMenuNode(ref reader);
+        return new TrayMenuLayout(revision, root);
+    }
+
+    private static TrayMenuNode ReadTrayMenuNode(ref Reader reader)
+    {
+        reader.AlignStruct();
+        var id = reader.ReadInt32();
+        var properties = reader.ReadDictionaryOfStringToVariantValue();
+        var children = reader.ReadArrayOfVariantValue().Select(ReadTrayMenuNode).ToArray();
+        return new TrayMenuNode(id, properties, children);
+    }
+
+    private static TrayMenuNode ReadTrayMenuNode(VariantValue rawNode)
+    {
+        var node = UnwrapVariant(rawNode);
+        Check(node.Type == VariantValueType.Struct && node.Count == 3, "dbusmenu 子节点应为 (id, properties, children) 结构");
+        var id = UnwrapVariant(node.GetItem(0)).GetInt32();
+        var propertiesValue = UnwrapVariant(node.GetItem(1));
+        var properties = propertiesValue.GetDictionary<string, VariantValue>();
+        var childrenValue = UnwrapVariant(node.GetItem(2));
+        var children = Enumerable.Range(0, childrenValue.Count).Select(index => ReadTrayMenuNode(childrenValue.GetItem(index))).ToArray();
+        return new TrayMenuNode(id, properties, children);
+    }
+
+    private static VariantValue UnwrapVariant(VariantValue value)
+    {
+        var depth = 0;
+        while (value.Type == VariantValueType.Variant && depth++ < 8) value = value.GetVariantValue();
+        Check(value.Type != VariantValueType.Variant, "D-Bus variant 嵌套层级超过预期");
+        return value;
+    }
+
+    private static IEnumerable<TrayMenuItemEvidence> FlattenTrayMenu(TrayMenuNode node)
+    {
+        var label = string.Empty;
+        if (node.Properties.TryGetValue("label", out var rawLabel))
+        {
+            var labelValue = UnwrapVariant(rawLabel);
+            Check(labelValue.Type == VariantValueType.String, $"菜单项 {node.Id} 的 label 属性应为字符串");
+            label = labelValue.GetString();
+        }
+        var visible = ReadTrayMenuBoolean(node, "visible");
+        var enabled = ReadTrayMenuBoolean(node, "enabled");
+        yield return new TrayMenuItemEvidence(node.Id, label, visible, enabled);
+        foreach (var child in node.Children)
+            foreach (var evidence in FlattenTrayMenu(child))
+                yield return evidence;
+    }
+
+    private static bool ReadTrayMenuBoolean(TrayMenuNode node, string property)
+    {
+        if (!node.Properties.TryGetValue(property, out var rawValue)) return true;
+        var value = UnwrapVariant(rawValue);
+        Check(value.Type == VariantValueType.Bool, $"菜单项 {node.Id} 的 {property} 属性应为布尔值");
+        return value.GetBool();
+    }
+
+    private static Task SendTrayMenuClickedAsync(DBusConnection connection, string service, string menuPath, int itemId)
+    {
+        using var writer = connection.GetMessageWriter();
+        writer.WriteMethodCallHeader(service, menuPath, "com.canonical.dbusmenu", "Event", "isvu");
+        writer.WriteInt32(itemId);
+        writer.WriteString("clicked");
+        writer.WriteVariantString(string.Empty);
+        writer.WriteUInt32(0);
         return connection.CallMethodAsync(writer.CreateMessage());
     }
 
-    private static async Task<(bool Visible, int Clicks)> WaitForTrayStateAsync(string root, bool visible, int minClicks, TimeSpan timeout)
+    private static async Task<(bool Visible, int Clicks, string? Source)> WaitForTrayStateAsync(string root, bool visible, int minClicks, TimeSpan timeout)
     {
         var path = Path.Combine(root, "state.json");
         var deadline = DateTime.UtcNow + timeout;
@@ -278,8 +411,9 @@ internal static partial class Program
                     using var document = JsonDocument.Parse(await File.ReadAllTextAsync(path));
                     var state = document.RootElement;
                     var clicks = state.GetProperty("Clicks").GetInt32();
+                    var source = state.TryGetProperty("Source", out var sourceElement) ? sourceElement.GetString() : null;
                     if (state.GetProperty("Visible").GetBoolean() == visible && clicks >= minClicks)
-                        return (visible, clicks);
+                        return (visible, clicks, source);
                 }
                 catch (IOException) { /* 探针正在写入，稍后重读。 */ }
                 catch (JsonException) { /* 文件尚未写完整，稍后重读。 */ }
@@ -287,6 +421,66 @@ internal static partial class Program
             await Task.Delay(100);
         }
         throw new TimeoutException($"托盘状态未在限定时间内变为 Visible={visible}, Clicks>={minClicks}");
+    }
+
+    private static async Task<(string Source, bool Visible, int Clicks)> WaitForMenuExitAsync(string root, TimeSpan timeout)
+    {
+        var path = Path.Combine(root, "exit-requested.json");
+        var deadline = DateTime.UtcNow + timeout;
+        while (DateTime.UtcNow < deadline)
+        {
+            if (File.Exists(path))
+            {
+                try
+                {
+                    using var document = JsonDocument.Parse(await File.ReadAllTextAsync(path));
+                    var state = document.RootElement;
+                    return (state.GetProperty("Source").GetString() ?? string.Empty,
+                        state.GetProperty("Visible").GetBoolean(), state.GetProperty("Clicks").GetInt32());
+                }
+                catch (IOException) { /* 探针正在写入，稍后重读。 */ }
+                catch (JsonException) { /* 文件尚未写完整，稍后重读。 */ }
+            }
+            await Task.Delay(100);
+        }
+        throw new TimeoutException("D-Bus 菜单退出事件未触发探针退出请求");
+    }
+
+    private static async Task<TrayProbeResult> WaitForTrayProbeResultAsync(string root, TimeSpan timeout)
+    {
+        var path = Path.Combine(root, "result.json");
+        var deadline = DateTime.UtcNow + timeout;
+        while (DateTime.UtcNow < deadline)
+        {
+            if (File.Exists(path))
+            {
+                try
+                {
+                    return JsonSerializer.Deserialize<TrayProbeResult>(await File.ReadAllTextAsync(path))
+                        ?? throw new InvalidDataException("托盘探针结果为空");
+                }
+                catch (IOException) { /* 探针正在写入，稍后重读。 */ }
+                catch (JsonException) { /* 文件尚未写完整，稍后重读。 */ }
+            }
+            await Task.Delay(100);
+        }
+        throw new TimeoutException("托盘探针未在限定时间内写出 result.json");
+    }
+
+    private sealed record TrayMenuLayout(uint Revision, TrayMenuNode Root);
+    private sealed record TrayMenuNode(int Id, Dictionary<string, VariantValue> Properties, TrayMenuNode[] Children);
+    private sealed record TrayMenuItemEvidence(int Id, string Label, bool Visible, bool Enabled);
+    private sealed record TrayProbeResult(bool Passed, int Clicks, bool LastVisible, bool MenuExitRequested, bool InputInjected);
+
+    private static Task ActivateTrayAsync(DBusConnection connection, string service)
+    {
+        // 宿主按 StatusNotifierItem 规范调用 Activate，不注入鼠标键盘事件。
+        // MessageWriter 是仅同步使用的 ref struct（引用结构），不能跨 await 保留。
+        using var writer = connection.GetMessageWriter();
+        writer.WriteMethodCallHeader(service, "/StatusNotifierItem", "org.kde.StatusNotifierItem", "Activate", "ii");
+        writer.WriteInt32(0);
+        writer.WriteInt32(0);
+        return connection.CallMethodAsync(writer.CreateMessage());
     }
 
     private sealed class StatusNotifierWatcherHandler : IPathMethodHandler

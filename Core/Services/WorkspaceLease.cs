@@ -13,8 +13,9 @@ internal sealed class WorkspaceLease : IDisposable
     private const string Prefix = "workspace-";
     private const string Suffix = ".json.lock";
     private static readonly Mutex Gate = new(false, "BatchCompress.WorkspaceLease.v1");
-    // 每个登记目录只启动一次后台清理。测试和便携目录可能使用不同根路径，不能共用一个任务。
-    private static readonly ConcurrentDictionary<string, Task> Sweeps = new(StringComparer.Ordinal);
+    // 每个登记目录只执行一次后台清理。Lazy 避免 GetOrAdd 值工厂并发执行时重复启动扫描。
+    // 测试和便携目录可能使用不同根路径，不能共用一个任务。
+    private static readonly ConcurrentDictionary<string, Lazy<Task>> Sweeps = new(StringComparer.Ordinal);
     private readonly string _registration;
     private readonly FileStream _stream;
 
@@ -45,7 +46,17 @@ internal sealed class WorkspaceLease : IDisposable
         // 调用方取消时不启动清理；已启动的扫描独立完成，避免拖住首个批次。
         token.ThrowIfCancellationRequested();
         var key = Path.GetFullPath(registry);
-        return Sweeps.GetOrAdd(key, _ => Task.Run(() => SweepSafely(key, log)));
+        return RunSweepOnce(key, () => Task.Run(() => SweepSafely(key, log)), token);
+    }
+
+    // 将副作用放进 Lazy 的值工厂。ConcurrentDictionary 可能并发构造多个 Lazy，
+    // 但调用方只会读取字典最终保留的 Lazy.Value，因此实际扫描只会启动一次。
+    internal static Task RunSweepOnce(string key, Func<Task> startSweep, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        var normalizedKey = Path.GetFullPath(key);
+        var sweep = Sweeps.GetOrAdd(normalizedKey, _ => new Lazy<Task>(startSweep, LazyThreadSafetyMode.ExecutionAndPublication));
+        return sweep.Value;
     }
 
     private static void SweepSafely(string registry, Action<string> log)
