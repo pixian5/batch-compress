@@ -29,6 +29,12 @@ internal static partial class Program
             "帮助命令应附加父控制台");
         Assert(BatchCompress.Avalonia.WindowsConsoleBootstrap.ShouldAttachToParentConsole(["--version"]),
             "版本命令应附加父控制台");
+        Assert(!BatchCompress.Avalonia.WindowsConsoleBootstrap.ShouldAttachToParentConsole(["gui", "--", "--help", "compress"]),
+            "双横线后的路径不得触发控制台连接");
+        Assert(!BatchCompress.Avalonia.WindowsConsoleBootstrap.ShouldAttachToParentConsole(["gui", "--password", "compress"]),
+            "单值参数的值不得触发控制台连接");
+        Assert(BatchCompress.Avalonia.WindowsConsoleBootstrap.ShouldAttachToParentConsole(["compress", "--", "--help"]),
+            "分隔符前的压缩命令仍应连接控制台");
         return Task.CompletedTask;
     }
 
@@ -86,6 +92,25 @@ internal static partial class Program
             "-- 后面的 --version 必须视为输入路径");
         Assert(!BatchCompress.Avalonia.CommandLineHandler.IsHelpRequested(["--input", "--", "/?"]),
             "多值参数后的 -- 分隔符应停止帮助选项识别");
+        foreach (var option in new[] { "--password", "-p", "--source", "--output", "--comment" })
+        {
+            Assert(!BatchCompress.Avalonia.CommandLineHandler.IsHelpRequested([option, "--help"]),
+                "单值参数中的帮助拼写必须保留为值：" + option);
+            Assert(!BatchCompress.Avalonia.CommandLineHandler.IsVersionRequested([option, "--version"]),
+                "单值参数中的版本拼写必须保留为值：" + option);
+        }
+        Assert(BatchCompress.Avalonia.CommandLineHandler.IsHelpRequested(["--password", "value", "--help"]),
+            "独立帮助选项仍须识别");
+        Assert(BatchCompress.Avalonia.CommandLineHandler.IsVersionRequested(["--password=value", "--version"]),
+            "内联单值参数后仍须识别版本选项");
+        Assert(BatchCompress.Avalonia.CommandLineHandler.DetectLanguage(["--password", "--lang", "en"]) == null,
+            "密码值中的语言选项拼写不得改变语言");
+        Assert(BatchCompress.Avalonia.CommandLineHandler.DetectLanguage(["--", "--lang", "en"]) == null,
+            "双横线后的语言选项拼写必须保留为路径");
+        var literalPassword = BatchCompress.Avalonia.CommandLineHandler.ParseArguments(
+            ["compress", "--input", "/tmp/a", "--output", "/tmp/out", "--password", "--help"]);
+        Assert(literalPassword.Success && literalPassword.Options.Password == "--help",
+            "预扫描与解析器须一致保留帮助拼写密码");
         var literalPath = BatchCompress.Avalonia.CommandLineHandler.ParseArguments(
             ["compress", "--output", "/tmp/out", "--", "--help", "--version"]);
         Assert(literalPath.Success, "-- 后的控制选项拼写必须作为普通输入路径解析：" + string.Join(" | ", literalPath.Errors));

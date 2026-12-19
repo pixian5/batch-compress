@@ -222,22 +222,33 @@ public static partial class CommandLineHandler
     public static bool IsHelpRequested(string[] args)
     {
         ArgumentNullException.ThrowIfNull(args);
-        return EnumerateOptionArguments(args).Any(argument => argument is "--help" or "-h" or "-?" or "/?");
+        return EnumerateOptionIndexes(args).Any(index => args[index] is "--help" or "-h" or "-?" or "/?");
     }
 
     public static bool IsVersionRequested(string[] args)
     {
         ArgumentNullException.ThrowIfNull(args);
-        return EnumerateOptionArguments(args).Any(argument => argument.Equals("--version", StringComparison.OrdinalIgnoreCase));
+        return EnumerateOptionIndexes(args).Any(index => args[index].Equals("--version", StringComparison.OrdinalIgnoreCase));
     }
 
-    // 双横线后的参数均为路径或普通值，不能再解释为程序控制选项。
-    private static IEnumerable<string> EnumerateOptionArguments(string[] args)
+    // 按完整解析器的规则跳过参数值，双横线后的路径不参与控制选项预扫描。
+    internal static IEnumerable<int> EnumerateOptionIndexes(string[] args)
     {
-        foreach (var argument in args)
+        for (var index = 0; index < args.Length; index++)
         {
+            var argument = args[index];
             if (argument == "--") yield break;
-            yield return argument;
+            yield return index;
+            if (!TryReadOptionToken(argument, out var name, out var inlineValue) ||
+                !Definitions.TryGetValue(name, out var definition) || inlineValue is not null) continue;
+            if (definition.Kind == ValueKind.Single)
+            {
+                if (index + 1 < args.Length && args[index + 1] != "--") index++;
+            }
+            else if (definition.Kind == ValueKind.Multiple)
+            {
+                while (index + 1 < args.Length && !IsOptionBoundary(args[index + 1])) index++;
+            }
         }
     }
 

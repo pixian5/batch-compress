@@ -31,7 +31,7 @@ public static partial class CommandLineHandler
     public static string? DetectLanguage(string[] args)
     {
         ArgumentNullException.ThrowIfNull(args);
-        for (var index = 0; index < args.Length; index++)
+        foreach (var index in EnumerateOptionIndexes(args))
         {
             var token = args[index];
             if (token == "--") break;

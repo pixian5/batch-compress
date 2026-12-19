@@ -27,7 +27,7 @@ internal static partial class Program
                 new() { ArchiveFormat = "tar", PreserveFullData = true }, manifestFull, exactDirectory,
                 CancellationToken.None), "完整来源成员集合应通过扩展数据证明");
 
-            foreach (var extraMember in new[] { "tree/extra.txt", "sidecar.txt" })
+            foreach (var extraMember in new[] { "tree/extra.txt", "sidecar.txt", "tree/empty/", "outside-empty/" })
             {
                 var verification = Path.Combine(root, "verify-" + extraMember.Replace('/', '-'));
                 var engine = new ArchiveVerificationFixtureEngine(source, extraMember);
@@ -66,7 +66,9 @@ internal static partial class Program
             {
                 var extra = Path.Combine(output, extraMember.Replace('/', Path.DirectorySeparatorChar));
                 Directory.CreateDirectory(Path.GetDirectoryName(extra)!);
-                File.WriteAllText(extra, "unexpected");
+                // 尾部斜线表示额外空目录，集合校验也须覆盖目录成员。
+                if (extraMember.EndsWith('/')) Directory.CreateDirectory(extra);
+                else File.WriteAllText(extra, "unexpected");
                 File.SetLastWriteTimeUtc(extractedRoot, File.GetLastWriteTimeUtc(source));
             }
             return Task.FromResult(new ArchiveResult { Success = true });

@@ -49,7 +49,7 @@ jobs:
         run: dotnet build BatchCompress.Avalonia.sln -c Release --no-restore --nologo
 
       - name: 构建并运行测试控制台
-        # 测试项目不在解决方案内，单独构建运行；测试输出 PASS/SKIP/FAIL 与失败汇总，任一失败退出码为 1。
+        # 显式运行测试控制台，输出 PASS/SKIP/FAIL 与失败汇总，任一失败退出码为 1。
         run: dotnet run -c Release --project BatchCompress.Avalonia.Tests/BatchCompress.Avalonia.Tests.csproj --nologo
 
       - name: 快速冒烟自检

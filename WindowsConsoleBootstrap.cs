@@ -20,8 +20,9 @@ internal static class WindowsConsoleBootstrap
             return false;
         }
 
-        foreach (var argument in args)
+        foreach (var index in CommandLineHandler.EnumerateOptionIndexes(args))
         {
+            var argument = args[index];
             if (argument is "--help" or "-h" or "-?" or "/?" or "--version" or
                 "compress" or "extract" or "decompress" or "--compress" or "-c" or
                 "--decompress" or "-d" or "--export-diagnostics" or "--input" or
