@@ -54,6 +54,13 @@ try {
     if (-not (Test-Path $LockedFile)) {
         throw "压缩失败后被占用的源文件不应被删除"
     }
+    if (Test-Path $OkFile) {
+        throw "同批次未被占用且已成功压缩的源文件应按 --delete-source 删除"
+    }
+    $OkArchive = Join-Path $OutDir "ok.txt.7z"
+    if (-not (Test-Path -LiteralPath $OkArchive) -or (Get-Item -LiteralPath $OkArchive).Length -le 0) {
+        throw "同批次未被占用的文件应生成有效的非空归档"
+    }
     $PartialArchive = Join-Path $OutDir "locked.txt.7z"
     if (Test-Path $PartialArchive) {
         throw "压缩返回码 1 判失败后不应残留不完整归档: $PartialArchive"

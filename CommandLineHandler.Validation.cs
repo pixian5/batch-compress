@@ -34,6 +34,7 @@ public static partial class CommandLineHandler
         for (var index = 0; index < args.Length; index++)
         {
             var token = args[index];
+            if (token == "--") break;
             if (!token.StartsWith("--", StringComparison.OrdinalIgnoreCase))
             {
                 continue;
@@ -192,7 +193,7 @@ public static partial class CommandLineHandler
             errors.Add(L.CliErrorRecoveryRange);
         }
 
-        if (options.MaxSizeGB < 0)
+        if (!double.IsFinite(options.MaxSizeGB) || options.MaxSizeGB < 0)
         {
             errors.Add(L.CliErrorMaxSizeNegative);
         }
@@ -251,7 +252,8 @@ public static partial class CommandLineHandler
         }
 
         if (!string.IsNullOrWhiteSpace(options.VolumeSize) &&
-            (!double.TryParse(options.VolumeSize, NumberStyles.Float, CultureInfo.InvariantCulture, out var volumeSize) || volumeSize <= 0))
+            (!double.TryParse(options.VolumeSize, NumberStyles.Float, CultureInfo.InvariantCulture, out var volumeSize) ||
+             !double.IsFinite(volumeSize) || volumeSize <= 0))
         {
             errors.Add(L.CliErrorVolumeSizePositive);
         }

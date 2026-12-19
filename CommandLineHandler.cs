@@ -222,13 +222,23 @@ public static partial class CommandLineHandler
     public static bool IsHelpRequested(string[] args)
     {
         ArgumentNullException.ThrowIfNull(args);
-        return args.Any(argument => argument is "--help" or "-h" or "-?" or "/?");
+        return EnumerateOptionArguments(args).Any(argument => argument is "--help" or "-h" or "-?" or "/?");
     }
 
     public static bool IsVersionRequested(string[] args)
     {
         ArgumentNullException.ThrowIfNull(args);
-        return args.Any(argument => argument.Equals("--version", StringComparison.OrdinalIgnoreCase));
+        return EnumerateOptionArguments(args).Any(argument => argument.Equals("--version", StringComparison.OrdinalIgnoreCase));
+    }
+
+    // 双横线后的参数均为路径或普通值，不能再解释为程序控制选项。
+    private static IEnumerable<string> EnumerateOptionArguments(string[] args)
+    {
+        foreach (var argument in args)
+        {
+            if (argument == "--") yield break;
+            yield return argument;
+        }
     }
 
     private static IReadOnlyDictionary<string, OptionDefinition> BuildDefinitions()
@@ -636,7 +646,7 @@ public static partial class CommandLineHandler
 
     private static double ParseDouble(string value, string optionName, List<string> errors, double fallback)
     {
-        if (double.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out var parsed))
+        if (double.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out var parsed) && double.IsFinite(parsed))
         {
             return parsed;
         }

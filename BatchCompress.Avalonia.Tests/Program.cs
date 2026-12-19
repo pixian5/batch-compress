@@ -261,6 +261,7 @@ internal static partial class Program
             ("SHA-256复用缓冲且保持取消语义", TestPooledContentHash),
             ("只读工作区与链接清理边界", TestPrivateWorkspaceCleanupBoundaries),
             ("完整数据流权限与扩展属性往返", TestFullDataRoundTrip),
+            ("扩展数据收入证明拒绝额外成员", TestFullDataProofRejectsUnexpectedMembers),
             ("Linux只读文件和目录扩展属性往返与冲突清理", TestLinuxReadonlyMetadata),
             ("Linux只读目录提交取消与中断恢复", TestLinuxReadonlyRollback),
             ("完整数据格式边界与来源清单", TestFullDataFormatAndManifest),

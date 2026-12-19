@@ -80,6 +80,25 @@ internal static partial class Program
 
         Assert(BatchCompress.Avalonia.CommandLineHandler.IsHelpRequested(["-h"]), "-h 必须识别为帮助请求");
         Assert(BatchCompress.Avalonia.CommandLineHandler.IsVersionRequested(["--version"]), "--version 必须识别为版本请求");
+        Assert(!BatchCompress.Avalonia.CommandLineHandler.IsHelpRequested(["--", "--help"]),
+            "-- 后面的 --help 必须视为输入路径");
+        Assert(!BatchCompress.Avalonia.CommandLineHandler.IsVersionRequested(["--", "--version"]),
+            "-- 后面的 --version 必须视为输入路径");
+        Assert(!BatchCompress.Avalonia.CommandLineHandler.IsHelpRequested(["--input", "--", "/?"]),
+            "多值参数后的 -- 分隔符应停止帮助选项识别");
+        var literalPath = BatchCompress.Avalonia.CommandLineHandler.ParseArguments(
+            ["compress", "--output", "/tmp/out", "--", "--help", "--version"]);
+        Assert(literalPath.Success, "-- 后的控制选项拼写必须作为普通输入路径解析：" + string.Join(" | ", literalPath.Errors));
+        Assert(literalPath.Options.InputPaths.SequenceEqual(["--help", "--version"]),
+            "-- 后的参数必须原样保留为输入路径");
+
+        foreach (var value in new[] { "NaN", "Infinity", "-Infinity" })
+        {
+            AssertCommandLineFails(["compress", "-i", "/tmp/a", "-o", "/tmp/out", "--max-size", value],
+                "--max-size");
+            AssertCommandLineFails(["compress", "-i", "/tmp/a", "-o", "/tmp/out", "--volume-size", value],
+                "--volume-size");
+        }
 
         var gui = BatchCompress.Avalonia.CommandLineHandler.ParseArguments([]);
         Assert(gui.Success && gui.Options.Gui, "无参数必须继续启动 GUI");

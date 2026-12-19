@@ -1,6 +1,4 @@
-# GLM-5.3, 2026-11-03：三平台持续集成门禁。
-# build-test 在 ubuntu/windows/macos 上构建并运行全量回归测试套件（真实 7zz 冒烟测试仅在 macOS 执行，其余平台自动跳过）；
-# macos-package 独立执行 macOS 应用包构建（输出到 .artifacts/ci，不安装到 /Applications），其失败不阻塞构建测试。
+# push/PR 默认只在 Windows x64 构建并运行全量回归测试。Ubuntu、macOS 与 macOS 应用包由手动工作流显式启用。
 name: CI
 
 on:
@@ -9,6 +7,17 @@ on:
   pull_request:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      include_non_windows:
+        description: '手动执行时额外运行 Ubuntu 和 macOS 构建及测试'
+        required: false
+        type: boolean
+        default: false
+      build_macos_package:
+        description: '手动执行时构建 macOS 应用包'
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -20,7 +29,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        # push/PR 默认只验收 Windows x64，扩展平台仅由手动工作流显式启用。
+        os: ${{ fromJSON(github.event_name == 'workflow_dispatch' && inputs.include_non_windows == true && '["windows-latest","ubuntu-latest","macos-latest"]' || '["windows-latest"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
@@ -42,7 +52,7 @@ jobs:
         # 测试项目不在解决方案内，单独构建运行；测试输出 PASS/SKIP/FAIL 与失败汇总，任一失败退出码为 1。
         run: dotnet run -c Release --project BatchCompress.Avalonia.Tests/BatchCompress.Avalonia.Tests.csproj --nologo
 
-      - name: 快速冒烟自检（三平台）
+      - name: 快速冒烟自检
         run: bash scripts/smoke-test.sh
 
       - name: 经验库实测验证（仅 macOS）
@@ -51,6 +61,7 @@ jobs:
 
   macos-package:
     name: macOS 应用包构建
+    if: github.event_name == 'workflow_dispatch' && inputs.build_macos_package == true
     runs-on: macos-latest
     timeout-minutes: 40
     steps:

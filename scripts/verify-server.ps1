@@ -47,4 +47,9 @@ try {
     & ssh @ssh $command
     if ($LASTEXITCODE -ne 0) { throw "服务器构建或测试失败：$RemoteWorkspace" }
     'PASS 服务器源码摘要、原生构建和测试'
-} finally { Pop-Location }
+} finally {
+    Pop-Location
+    if (Test-Path -LiteralPath $stage) {
+        Remove-Item -LiteralPath $stage -Recurse -Force
+    }
+}

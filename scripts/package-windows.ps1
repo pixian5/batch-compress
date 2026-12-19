@@ -10,6 +10,7 @@ $publish = Join-Path $workspace 'publish'
 $stage = Join-Path $workspace 'stage/BatchCompress.Avalonia'
 $dist = Join-Path $repo '.artifacts/dist'
 New-Item -ItemType Directory -Path $publish,$stage,$dist -Force | Out-Null
+try {
 & $Dotnet publish (Join-Path $repo 'BatchCompress.Avalonia.csproj') -c Release -r win-x64 `
     --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true `
     --disable-build-servers -o $publish --nologo
@@ -43,3 +44,7 @@ $hash = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvar
 [IO.File]::WriteAllText($archive + '.sha256',"$hash  $([IO.Path]::GetFileName($archive))`n",[Text.UTF8Encoding]::new($false))
 "Packaged: $archive (v$version)"
 "SHA256: $hash"
+} finally {
+    # 临时工作区仅用于组装，正式 ZIP 与摘要保存在 dist 中。
+    if (Test-Path -LiteralPath $workspace) { Remove-Item -LiteralPath $workspace -Recurse -Force }
+}

@@ -9,6 +9,70 @@ using BatchCompress.Avalonia.Core.Services.Pipeline;
 
 internal static partial class Program
 {
+    private static async Task TestFullDataProofRejectsUnexpectedMembers()
+    {
+        if (!OperatingSystem.IsLinux()) throw new TestSkippedException("需Linux完整数据指纹");
+        var root = CreateBoundaryRoot();
+        try
+        {
+            var source = Path.Combine(root, "tree"); Directory.CreateDirectory(source);
+            var sourceFile = Path.Combine(source, "payload.txt"); File.WriteAllText(sourceFile, "payload");
+            var manifestFull = await SourceManifest.ReadAsync(source, CancellationToken.None, full: true);
+            var manifestNormal = await SourceManifest.ReadAsync(source, CancellationToken.None);
+            var archive = Path.Combine(root, "archive.tar"); File.WriteAllText(archive, "test fixture");
+
+            var exactDirectory = Path.Combine(root, "verify-exact");
+            var exactEngine = new ArchiveVerificationFixtureEngine(source, extraMember: null);
+            Assert(await ArchiveSourceVerification.MatchesAsync(exactEngine, archive,
+                new() { ArchiveFormat = "tar", PreserveFullData = true }, manifestFull, exactDirectory,
+                CancellationToken.None), "完整来源成员集合应通过扩展数据证明");
+
+            foreach (var extraMember in new[] { "tree/extra.txt", "sidecar.txt" })
+            {
+                var verification = Path.Combine(root, "verify-" + extraMember.Replace('/', '-'));
+                var engine = new ArchiveVerificationFixtureEngine(source, extraMember);
+                Assert(!await ArchiveSourceVerification.MatchesAsync(engine, archive,
+                    new() { ArchiveFormat = "tar", PreserveFullData = true }, manifestFull, verification,
+                    CancellationToken.None), "扩展数据证明必须拒绝清单外成员：" + extraMember);
+            }
+
+            // 普通更新归档合法包含旧成员，仍只证明当前来源成员确实收入，不拒绝其他既有内容。
+            var updateEngine = new ArchiveVerificationFixtureEngine(source, "tree/legacy.txt");
+            Assert(await ArchiveSourceVerification.MatchesAsync(updateEngine, archive,
+                new() { ArchiveFormat = "7z", PreserveFullData = false }, manifestNormal,
+                Path.Combine(root, "verify-update"), CancellationToken.None),
+                "普通更新不得因已有成员而失去来源收入证明");
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
+    private sealed class ArchiveVerificationFixtureEngine(string source, string? extraMember) : IArchiveEngine
+    {
+        public bool IsAvailable() => true;
+        public Task<ArchiveResult> CompressAsync(string input, string output, ArchiveOptions options, CancellationToken token = default)
+            => Task.FromResult(new ArchiveResult { Success = true });
+
+        public Task<ArchiveResult> ExtractAsync(string input, string output, ArchiveOptions options, CancellationToken token = default)
+        {
+            var extractedRoot = Path.Combine(output, Path.GetFileName(source));
+            Directory.CreateDirectory(extractedRoot);
+            var extractedFile = Path.Combine(extractedRoot, "payload.txt");
+            File.Copy(Path.Combine(source, "payload.txt"), extractedFile);
+            File.SetUnixFileMode(extractedFile, File.GetUnixFileMode(Path.Combine(source, "payload.txt")));
+            File.SetLastWriteTimeUtc(extractedFile, File.GetLastWriteTimeUtc(Path.Combine(source, "payload.txt")));
+            File.SetUnixFileMode(extractedRoot, File.GetUnixFileMode(source));
+            File.SetLastWriteTimeUtc(extractedRoot, File.GetLastWriteTimeUtc(source));
+            if (extraMember is not null)
+            {
+                var extra = Path.Combine(output, extraMember.Replace('/', Path.DirectorySeparatorChar));
+                Directory.CreateDirectory(Path.GetDirectoryName(extra)!);
+                File.WriteAllText(extra, "unexpected");
+                File.SetLastWriteTimeUtc(extractedRoot, File.GetLastWriteTimeUtc(source));
+            }
+            return Task.FromResult(new ArchiveResult { Success = true });
+        }
+    }
+
     // GPT-6：完整数据模式必须用真实格式往返，并同时核对内容、流和原生权限。
     private static async Task TestFullDataRoundTrip()
     {

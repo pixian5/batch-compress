@@ -20,9 +20,10 @@ export TMPDIR="$workspace/tmp"
 if [[ ! -x "$workspace/.venv/bin/python" ]]; then python3 -m venv --without-pip "$workspace/.venv"; fi
 source "$workspace/.venv/bin/activate"
 mkdir -p "$TMPDIR" "$XDG_CONFIG_HOME"
-case "$(uname -m)" in x86_64) arch=x64 ;; aarch64|arm64) arch=arm64 ;; *) echo 'unsupported server architecture' >&2; exit 2 ;; esac
+case "$(uname -m)" in x86_64) arch=x64 ;; *) echo 'only authorized Linux x64 server testing is supported' >&2; exit 2 ;; esac
 export BATCHCOMPRESS_7ZZ_PATH="$repo/tools/7zip/linux-$arch/7zz"
-if [[ "$arch" == x64 ]]; then export BATCHCOMPRESS_RAR_PATH="$repo/tools/rarLinux/rar"; chmod +x "$BATCHCOMPRESS_RAR_PATH"; fi
+export BATCHCOMPRESS_RAR_PATH="$repo/tools/rarLinux/rar"
+chmod +x "$BATCHCOMPRESS_RAR_PATH"
 chmod +x "$BATCHCOMPRESS_7ZZ_PATH"
 cd "$repo"
 printf 'server=%s architecture=%s version=%s\n' "$(uname -sr)" "$arch" "$(cat VERSION)"

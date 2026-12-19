@@ -32,23 +32,20 @@ $APP_CMD --lang de --help > /dev/null
 $APP_CMD --lang zh-TW --help > /dev/null
 
 echo "4. 参数异常路径阻断验证..."
-# 无效语言退出码 2
-if $APP_CMD --lang fr 2> /dev/null; then
-  echo "Error: Expected --lang fr to exit with code 2"
-  exit 1
-fi
+expect_exit_code() {
+  local expected="$1" label="$2" actual
+  shift 2
+  if "$@" 2> /dev/null; then actual=0; else actual=$?; fi
+  if [[ "$actual" -ne "$expected" ]]; then
+    echo "Error: Expected $label to exit with code $expected, got $actual"
+    exit 1
+  fi
+}
 
-# 无效并发度退出码 2
-if $APP_CMD --concurrency 0 2> /dev/null; then
-  echo "Error: Expected --concurrency 0 to exit with code 2"
-  exit 1
-fi
-
-# 无效日志保留天数退出码 2
-if $APP_CMD --log-retention-days 0 2> /dev/null; then
-  echo "Error: Expected --log-retention-days 0 to exit with code 2"
-  exit 1
-fi
+# 参数错误必须精确返回约定的退出码 2。
+expect_exit_code 2 '--lang fr' dotnet run -c Release --no-build -- --lang fr
+expect_exit_code 2 '--concurrency 0' dotnet run -c Release --no-build -- --concurrency 0
+expect_exit_code 2 '--log-retention-days 0' dotnet run -c Release --no-build -- --log-retention-days 0
 
 echo "5. 打包脚本自检..."
 bash scripts/package-all.sh --check > /dev/null

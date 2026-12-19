@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Security.Cryptography;
@@ -55,6 +56,23 @@ internal static class ArchiveSourceVerification
                 await using var stream = File.OpenRead(target);
                 if (Convert.ToHexString(await SHA256.HashDataAsync(stream, token).ConfigureAwait(false)) != entry.Hash)
                     return Fail("主数据不同：" + entry.RelativePath);
+            }
+            if (options.PreserveFullData)
+            {
+                // 扩展数据模式只允许归档完整收入当前来源，目录外或目录内的额外成员都会破坏该证明。
+                var expected = new HashSet<string>(FileSystemPathIdentity.GetComparer(verificationDirectory))
+                { Path.GetFullPath(verificationDirectory) };
+                foreach (var entry in manifest.Entries)
+                {
+                    var target = string.IsNullOrEmpty(entry.RelativePath) ? root : Path.Combine(root, entry.RelativePath);
+                    expected.Add(Path.GetFullPath(target));
+                }
+                foreach (var path in FileTree.Enumerate(verificationDirectory))
+                {
+                    token.ThrowIfCancellationRequested();
+                    if (!expected.Remove(Path.GetFullPath(path))) return Fail("出现来源清单外成员：" + path);
+                }
+                if (expected.Count > 0) return Fail("扩展数据提取成员集合不完整");
             }
             return true;
         }
