@@ -36,10 +36,11 @@ try {
     $archive = Join-Path $stage 'source.zip'
     [IO.Compression.ZipFile]::CreateFromDirectory($source,$archive,[IO.Compression.CompressionLevel]::Optimal,$false)
     $hash = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
-    $ssh = @('-i',$KeyFile,'-o','BatchMode=yes','-o','ConnectTimeout=10','-p',"$Port","${User}@${Server}")
+    # Windows SSH Agent（SSH代理）在部分主机上会抢先尝试签名，显式使用指定密钥保持验收脚本可复现。
+    $ssh = @('-i',$KeyFile,'-o','IdentityAgent=none','-o','IdentitiesOnly=yes','-o','BatchMode=yes','-o','ConnectTimeout=10','-p',"$Port","${User}@${Server}")
     & ssh @ssh "mkdir -p '$RemoteWorkspace/source'"
     if ($LASTEXITCODE -ne 0) { throw '服务器工作区创建失败' }
-    & scp -i $KeyFile -o BatchMode=yes -P $Port $archive "${User}@${Server}:${RemoteWorkspace}/source.zip"
+    & scp -O -i $KeyFile -o IdentityAgent=none -o IdentitiesOnly=yes -o BatchMode=yes -P $Port $archive "${User}@${Server}:${RemoteWorkspace}/source.zip"
     if ($LASTEXITCODE -ne 0) { throw '源码上传失败' }
     $command = "printf '%s  %s\n' '$hash' '$RemoteWorkspace/source.zip' | sha256sum -c - && python3 -m venv --without-pip '$RemoteWorkspace/.venv' && '$RemoteWorkspace/.venv/bin/python' -m zipfile -e '$RemoteWorkspace/source.zip' '$RemoteWorkspace/source' && BATCHCOMPRESS_EXPLICIT_NONWIN64_TEST=1 bash '$RemoteWorkspace/source/scripts/verify-server.sh' '$RemoteWorkspace'"
     if ($SdkDirectory) { $command += " '$SdkDirectory'" }

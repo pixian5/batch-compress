@@ -27,6 +27,8 @@ internal static partial class Program
         }
         if (args is ["--boundary-compression-crash", var compressionFixture, var compressionPhase])
             return BoundaryCompressionCrash(compressionFixture, compressionPhase);
+        if (args is ["--boundary-compression-kill-wait", var killFixture, var killReady])
+            return BoundaryCompressionKillWait(killFixture, killReady);
         if (args is ["--exercise-protected-restore", var restoreFixture, var restorePhase])
             return ExerciseProtectedRestore(restoreFixture, restorePhase);
         if (args is ["--exercise-workspace-crash", var workspaceFixture, var workspaceKind])
@@ -104,6 +106,7 @@ internal static partial class Program
             ("附件配置多语言与词条完整性", TestEnclosureLocalizationAndTokens),
             ("并发批量执行", TestConcurrentBatchExecution),
             ("并发取消与大小上限", TestConcurrentCancellationAndLimit),
+            ("Unicode路径与并发度矩阵", TestUnicodePathAndConcurrencyMatrix),
             ("NDJSON结构化输出", TestNdjsonOutputWriter),
             ("NDJSON端到端", TestNdjsonEndToEnd),
             ("TXT 清单与密码本诊断", TestTextFileImportModes),
@@ -206,6 +209,7 @@ internal static partial class Program
             ("覆盖解压原内容与提交回滚", TestExtractionPreservesOverwrittenContentAndCommitRollback),
             ("解压提交既有文件策略", TestExtractionCommitExistingFilePolicies),
             ("覆盖归档中断事务恢复", TestInterruptedArchiveReplacementRecovery),
+            ("外部强制终止后归档事务恢复", TestCompressionOutputExternalKillRecovery),
             ("本机归档事务真实往返", TestNativeArchiveTransactions),
             ("解压提交中断后的磁盘恢复", TestInterruptedExtractionRecovery),
             ("Windows RAR 探测不启动图形程序", TestRarConsoleOnlyDiscovery),

@@ -259,6 +259,73 @@ internal static partial class Program
         finally { Directory.Delete(root, true); }
     }
 
+    // 由父测试启动并在输出事务持锁期间强制终止，验证操作系统级进程中断后的真实恢复。
+    private static async Task TestCompressionOutputExternalKillRecovery()
+    {
+        var root = CreateBoundaryRoot();
+        Process? child = null;
+        try
+        {
+            var output = Path.Combine(root, "archive.7z");
+            File.WriteAllText(output + ".001", "旧卷一");
+            File.WriteAllText(output + ".002", "旧卷二");
+            var ready = Path.Combine(root, "child-ready");
+            var executable = Environment.ProcessPath!;
+            var start = new ProcessStartInfo(executable) { UseShellExecute = false, CreateNoWindow = true };
+            if (Path.GetFileNameWithoutExtension(executable).Equals("dotnet", StringComparison.OrdinalIgnoreCase))
+                start.ArgumentList.Add(typeof(Program).Assembly.Location);
+            start.ArgumentList.Add("--boundary-compression-kill-wait");
+            start.ArgumentList.Add(root);
+            start.ArgumentList.Add(ready);
+            child = Process.Start(start) ?? throw new InvalidOperationException("无法启动归档恢复子进程");
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+            while (!File.Exists(ready))
+            {
+                if (child.HasExited) throw new InvalidOperationException($"子进程未进入事务阶段，退出码={child.ExitCode}");
+                try { await Task.Delay(10, timeout.Token); }
+                catch (OperationCanceledException) when (timeout.IsCancellationRequested)
+                { throw new TimeoutException("等待归档恢复子进程进入事务阶段超过 20 秒"); }
+            }
+            child.Kill(entireProcessTree: true);
+            await child.WaitForExitAsync();
+
+            OutputBackupRecovery.RecoverDirectory(root, outputPath: output);
+            OutputBackupRecovery.RecoverDirectory(root, outputPath: output);
+            AssertEqual("旧卷一", File.ReadAllText(output + ".001"));
+            AssertEqual("旧卷二", File.ReadAllText(output + ".002"));
+            Assert(!File.Exists(output), "未提交的新归档不得覆盖恢复出的旧分卷组");
+            Assert(!File.Exists(output + CompressionOutputTransaction.JournalSuffix), "恢复后应清理事务登记");
+            // 锁文件本身会保留以提供稳定的跨进程互斥对象，应验证句柄已释放而非文件已删除。
+            using var lockProbe = new CompressionOutputTransaction(output, []);
+            lockProbe.LockOutput();
+        }
+        finally
+        {
+            if (child is not null)
+            {
+                try
+                {
+                    if (!child.HasExited) child.Kill(entireProcessTree: true);
+                    await child.WaitForExitAsync();
+                }
+                catch (InvalidOperationException) when (child.HasExited) { }
+                finally { child.Dispose(); }
+            }
+            if (Directory.Exists(root)) Directory.Delete(root, true);
+        }
+    }
+
+    private static int BoundaryCompressionKillWait(string fixture, string readyPath)
+    {
+        var output = Path.Combine(fixture, "archive.7z");
+        using var transaction = new CompressionOutputTransaction(output, [output + ".001", output + ".002"]);
+        transaction.Begin(outputs: [Path.GetFileName(output)]);
+        File.WriteAllText(output, "未完成的新归档");
+        File.WriteAllText(readyPath, "ready");
+        Thread.Sleep(Timeout.Infinite);
+        return 0;
+    }
+
     private static async Task TestPreflightIndexesAndCancellation()
     {
         var root = CreateBoundaryRoot();

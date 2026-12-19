@@ -194,6 +194,8 @@ internal static partial class Program
             var expectedEntries = fileCount + shardCount + 1;
             if (manifest?.Entries.Count != expectedEntries)
                 throw new IOException($"来源清单数量错误：预期 {expectedEntries}，实际 {manifest?.Entries.Count}");
+            // 记录读取完成时的托管堆状态，和累计分配区分开，避免把分配量误当作常驻内存。
+            var memoryAfterRead = ReadGcMemorySnapshot();
 
             CollectGarbageForMeasurement();
             var verifyAllocatedStart = GC.GetTotalAllocatedBytes(precise: true);
@@ -207,6 +209,7 @@ internal static partial class Program
             var verifyAllocatedBytes = GC.GetTotalAllocatedBytes(precise: true) - verifyAllocatedStart;
             var handlesAfterVerify = ReadHandleCount();
             if (manifest.Entries.Count != expectedEntries) throw new IOException("来源复核后清单数量发生变化");
+            var memoryAfterVerify = ReadGcMemorySnapshot();
 
             // 正常性能采样全部结束后，再复用夹具测取消，避免混入正常耗时与分配量。
             var readCancellation = await MeasureManifestCancellationAsync(async token =>
@@ -217,6 +220,11 @@ internal static partial class Program
                 return Task.CompletedTask;
             });
 
+            var actualEntries = manifest.Entries.Count;
+            manifest = null;
+            CollectGarbageForMeasurement();
+            var memoryAfterRelease = ReadGcMemorySnapshot();
+
             Console.WriteLine(JsonSerializer.Serialize(new
             {
                 Sample = "manifest-proof-stress", Runtime = RuntimeInformation.FrameworkDescription,
@@ -226,11 +234,11 @@ internal static partial class Program
                 Verify = new { Milliseconds = verifyMs, AllocatedBytes = verifyAllocatedBytes, PeakWorkingSetBytes = verifyPeak },
                 HandlesBeforeRead = handlesBeforeRead, HandlesAfterRead = handlesAfterRead,
                 HandlesAfterVerify = handlesAfterVerify, ExpectedEntries = expectedEntries,
-                ActualEntries = manifest.Entries.Count, VerifiedEntries = manifest.Entries.Count,
+                ActualEntries = actualEntries, VerifiedEntries = actualEntries,
+                Memory = new { AfterRead = memoryAfterRead, AfterVerify = memoryAfterVerify, AfterRelease = memoryAfterRelease },
                 ReadCancellation = readCancellation, VerifyCancellation = verifyCancellation,
                 CorrectnessVerified = true
             }));
-            manifest = null;
             Directory.Delete(fixture, true);
         }
     }
@@ -470,13 +478,6 @@ internal static partial class Program
             finally { Directory.Delete(registry, true); }
             throw;
         }
-    }
-
-    private static void CollectGarbageForMeasurement()
-    {
-        GC.Collect();
-        GC.WaitForPendingFinalizers();
-        GC.Collect();
     }
 
     private static int? ReadHandleCount()
